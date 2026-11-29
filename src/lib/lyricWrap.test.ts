@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_KEPT_PAREN, keepHangulWords, lyricWrapSegments } from "./lyricWrap";
+import { MAX_KEPT_PAREN, keepHangulWords, keepPhrase, lyricWrapSegments, textPhrases, widthUnits, wordPhrases } from "./lyricWrap";
 
 const kept = (text: string) => lyricWrapSegments(text).filter((s) => s.keep).map((s) => s.text);
 
@@ -36,5 +36,30 @@ describe("keepHangulWords", () => {
     expect(keepHangulWords("夜明けの空に 光を探して too late")).toBe(false);
     expect(keepHangulWords("사랑해 愛してる")).toBe(false);
     expect(keepHangulWords("Oh, say that you want me")).toBe(false);
+  });
+});
+
+describe("phrases", () => {
+  const w = (t: number, text: string, end?: number) => ({ t, text, end });
+  it("cuts timed words at pauses and after punctuation", () => {
+    const words = [
+      w(0, "I'm ", 200), w(200, "a ", 300), w(300, "little ", 500), w(500, "bit ", 700),
+      // 400ms breath
+      w(1100, "curious ", 1500), w(1500, "about ", 1700), w(1700, "you ", 1900),
+      w(1900, "now, ", 2100), w(2120, "baby", 2600),
+    ];
+    expect(wordPhrases(words)).toEqual([[0, 1, 2, 3], [4, 5, 6, 7], [8]]);
+    expect(wordPhrases([w(0, "line "), w(1, "— "), w(2, "la")])).toEqual([[0, 1], [2]]);
+  });
+  it("cuts untimed text after punctuation and loses nothing", () => {
+    const t = "Oh, say that you want me — tonight, baby";
+    expect(textPhrases(t)).toEqual(["Oh, ", "say that you want me — ", "tonight, ", "baby"]);
+    for (const s of [t, "plain line", "end,", "흔들지 마, 반칙이야"]) expect(textPhrases(s).join("")).toBe(s);
+  });
+  it("holds short phrases, counting CJK and Hangul double", () => {
+    expect(keepPhrase("curious about you now, ")).toBe(true);
+    expect(keepPhrase("I'm a little bit curious about you now baby")).toBe(false);
+    expect(widthUnits("반칙이야")).toBe(8);
+    expect(keepPhrase("夜明けの空に光を探して遠くまで行こう")).toBe(false);
   });
 });
