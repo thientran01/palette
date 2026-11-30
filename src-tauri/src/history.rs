@@ -213,6 +213,7 @@ pub fn init(app: &AppHandle) {
         let tracker = app.state::<Tracker>();
         lock(&tracker).index_ready = true;
         tracker.index_built.notify_all();
+        crate::twins::mark_ready();
         return;
     };
     let path = log_path(&dir);
@@ -250,6 +251,7 @@ pub fn init(app: &AppHandle) {
         inner.index_ready = true;
         drop(inner);
         tracker.index_built.notify_all();
+        crate::twins::mark_ready();
     });
 }
 
@@ -444,6 +446,13 @@ impl Inner {
         let dir = self.dir.clone()?;
         match append(&dir, &entry) {
             Ok(offset) => {
+                crate::twins::learn(
+                    &entry.player,
+                    &entry.artist,
+                    &entry.title,
+                    &entry.album,
+                    entry.duration_ms,
+                );
                 self.index.push(IndexEntry {
                     started_at_ms: entry.started_at_ms,
                     offset,
@@ -644,6 +653,7 @@ pub async fn clear_history(app: AppHandle) -> bool {
         return false;
     };
     let _ = std::fs::remove_file(log_path(&dir));
+    crate::twins::forget_spotify();
     if let Some(td) = thumbs_dir(&app) {
         let _ = std::fs::remove_dir_all(&td);
     }

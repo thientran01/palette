@@ -68,7 +68,8 @@ pub enum Fix {
 
 /// Sample-index → track-position map for one recording: a least-squares
 /// line through the anchors the media loop's (position_ms, position_at_ms)
-/// pairs give while recording (`fit`), or a single projected origin at the
+/// pairs give while recording (`fit`; for a whole-second player, the overlap
+/// of its floor windows, `fit_floored`), or a single projected origin at the
 /// nominal rate when there aren't enough (`from_origin`). Never UI-visible —
 /// the frontend clock owns display position; this maps captured samples
 /// onto the player's own timeline for alignment (the same carve-out as
@@ -83,7 +84,8 @@ pub struct TimeMap {
     pub clamped: bool,
     pub residual_rms_ms: f64,
     pub n_anchors: usize,
-    /// Jitter outliers dropped before the final fit.
+    /// Jitter outliers dropped before the final fit (on the floored path:
+    /// the clamped zero pairs a song reports before it starts).
     pub dropped: usize,
     pub from_origin: bool,
 }
@@ -91,8 +93,8 @@ pub struct TimeMap {
 /// Shared-mode WASAPI shares the player's engine clock, so real drift is
 /// ~0: a slope this far off nominal means bad anchors, not a fast clock.
 const SLOPE_CLAMP: f64 = 0.005;
-/// Anchor residual treated as jitter (Apple Music floors positions to
-/// whole seconds): dropped, the line refit once.
+/// Anchor residual treated as jitter on the least-squares path: dropped, the
+/// line refit once. (Apple Music's whole-second floors take `fit_floored`.)
 pub const OUTLIER_MS: f64 = 1200.0;
 /// Beyond this a pair is a seek, not jitter — past Apple Music's 2s band.
 /// karaoke.rs aborts the recording on it.
@@ -169,9 +171,10 @@ impl TimeMap {
         }
         r.sort_by(f64::total_cmp);
         let n = r.len();
-        // Past a handful of pairs, one stray on each side (a delivery hiccup
-        // stamping a pair late) is not allowed to close the window.
-        let k = usize::from(n >= 8);
+        // Past a handful of pairs, strays on each side (a delivery hiccup
+        // stamping a pair late) are not allowed to close the window: one,
+        // or one in twenty on a long recording.
+        let k = if n >= 8 { (n / 20).max(1) } else { 0 };
         let step = FLOOR_STEP_MS as f64;
         let lo = r[n - 1 - k];
         let hi = r[k] + step;
@@ -183,8 +186,10 @@ impl TimeMap {
         } else {
             mean + step / 2.0
         };
-        // Spread around the window's center, so a floored recording still
-        // reads as coarse (~290ms) and never earns karaoke's tight seek band.
+        // Spread around the window's center, floored at a full sweep's
+        // (step/sqrt 12, ~289ms): a short recording whose few pairs drift
+        // only 25ms apart still lands anywhere in [0, step) of its fit, so it
+        // must never earn karaoke's 500ms tight seek band.
         let rss: f64 = r
             .iter()
             .map(|&v| (v + step / 2.0 - intercept).powi(2))
@@ -194,7 +199,7 @@ impl TimeMap {
             slope_ms: nominal,
             nominal_slope_ms: nominal,
             clamped: false,
-            residual_rms_ms: (rss / n as f64).sqrt(),
+            residual_rms_ms: (rss / n as f64).sqrt().max(step / 12f64.sqrt()),
             n_anchors: n,
             dropped: anchors.len() - n,
             from_origin: false,
@@ -1276,8 +1281,12 @@ mod tests {
         assert!(map.residual_rms_ms < 30.0, "{map:?}");
     }
 
+    /// Sub-second noise BELOW the truth (not whole seconds, so least
+    /// squares): the line lands low by about the noise's mean. Whole-second
+    /// floors take `fit_floored` instead (see
+    /// `whole_second_pairs_pin_the_truth_not_the_floor`).
     #[test]
-    fn floored_positions_average_out() {
+    fn one_sided_noise_biases_least_squares() {
         let map = TimeMap::fit(&anchors(|k| -((k as i64 * 337) % 1000)), 16_000, 0);
         let bias = map.intercept_ms - 700.0;
         assert!(bias > -800.0 && bias < -200.0, "{map:?}");
@@ -1321,6 +1330,11 @@ mod tests {
             let pairs = apple_music_pairs(truth, 6);
             let map = TimeMap::fit(&pairs, 16_000, 0);
             assert!(!map.from_origin);
+            // A few pairs sit only ~25ms apart, yet each may land anywhere in
+            // the floor's second: never precise enough for a tight seek band.
+            if map.dropped == 0 && map.n_anchors >= 4 {
+                assert!(map.residual_rms_ms > 250.0, "truth {truth}: {map:?}");
+            }
             // Every pair is a floor of the truth: the fit never sits below one.
             for &(idx, p) in pairs.iter().filter(|&&(_, p)| p > 0) {
                 let r = map.residual_ms(idx, p);

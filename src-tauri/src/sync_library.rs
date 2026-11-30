@@ -358,7 +358,16 @@ impl Identities {
         };
         for line in tail[..=last].split(|&b| b == b'\n') {
             if let Ok(h) = serde_json::from_slice::<crate::history::HistoryEntry>(line) {
+                // Under its own key too: a sync saved before the song had a
+                // Spotify twin (twins.rs) still gets its title.
+                let own =
+                    crate::lyrics::own_key_for_ms(&h.artist, &h.title, &h.album, h.duration_ms);
                 let key = crate::lyrics::key_for_ms(&h.artist, &h.title, &h.album, h.duration_ms);
+                if own != key {
+                    self.by_key
+                        .entry(own)
+                        .or_insert_with(|| (h.title.clone(), h.artist.clone(), h.key.clone()));
+                }
                 self.by_key.insert(key, (h.title, h.artist, h.key));
             }
         }
