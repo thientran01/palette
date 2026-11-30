@@ -23,6 +23,7 @@ mod spotify;
 mod spotify_jump;
 mod sync_library;
 pub mod takes;
+mod twins;
 mod upnext;
 mod vocal_preview;
 pub mod voice;

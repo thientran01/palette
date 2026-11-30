@@ -493,7 +493,28 @@ fn main() -> windows::core::Result<()> {
                 sleep(Duration::from_secs(1));
             }
         }
-        _ => println!("usage: smtc-spike list | probe <app> | playpause <app> | next <app> | prev <app> | seekrel <app> <secs> | watch <app> <secs>"),
+        Some("watchms") => {
+            // 100 ms polls: raw position, LastUpdatedTime, wall clock (all ms) —
+            // shows a player's push cadence, quantization and stamp lag.
+            let s = find_session(&m, &args[1]).expect("no session matches");
+            let secs: u64 = args[2].parse().expect("secs");
+            let to_ms = |ticks: i64| (ticks - 116_444_736_000_000_000) / 10_000;
+            let mut last = (i64::MIN, i64::MIN);
+            for _ in 0..secs * 10 {
+                let t = s.GetTimelineProperties()?;
+                let pos = t.Position()?.Duration / 10_000;
+                let upd = to_ms(t.LastUpdatedTime()?.UniversalTime);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+                if (pos, upd) != last {
+                    println!("now={now} pos={pos} upd={upd} age={} end={}", now - upd,
+                        t.EndTime()?.Duration / 10_000);
+                    last = (pos, upd);
+                }
+                sleep(Duration::from_millis(100));
+            }
+        }
+        _ => println!("usage: smtc-spike list | probe <app> | playpause <app> | next <app> | prev <app> | seekrel <app> <secs> | watch <app> <secs> | watchms <app> <secs>"),
     }
     Ok(())
 }

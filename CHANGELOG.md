@@ -8,6 +8,11 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Fixed
+
+- Apple Music songs use the lyric and word timing Palette already learned from Spotify. The two apps name the same song's album differently, so Apple Music never found Spotify's saved timing and showed the raw lyric timestamps instead. Listening on either app now improves the same timing.
+- Word timing learned while listening on Apple Music lands where the singer is. Apple Music reports its position in whole seconds, and Palette read that as up to a second early, so its words lit up about half a second early and drifted further off as the song went on.
+
 ### Changed
 
 - The pill no longer shows the song's time. The accent line along its bottom already shows how far in you are, so the title and artist get that room instead and get cut off less. The card and expanded sizes still show the time.

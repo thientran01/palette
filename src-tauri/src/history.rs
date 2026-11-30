@@ -276,6 +276,9 @@ fn load_index(path: &Path) -> (Vec<IndexEntry>, u64) {
     let mut out = Vec::new();
     for line in raw.split_inclusive(|b| *b == b'\n') {
         if let Ok(e) = serde_json::from_slice::<HistoryEntry>(line) {
+            // Past listens teach which Apple Music songs have a Spotify
+            // twin to share lyrics and syncs with (twins.rs).
+            crate::twins::learn(&e.player, &e.artist, &e.title, &e.album, e.duration_ms);
             out.push(IndexEntry {
                 started_at_ms: e.started_at_ms,
                 offset,
