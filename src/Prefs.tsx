@@ -38,6 +38,7 @@ import {
 } from "./lib/backend";
 import { chordCaps, tokenCap } from "./lib/chords";
 import { useKaraokePreference, setKaraokePreference } from "./lib/karaokePreference";
+import { useTrueBlack, setTrueBlack } from "./lib/trueBlack";
 
 const SECTIONS = ["connectors", "hotkeys", "playback", "general", "about", "data"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -399,6 +400,7 @@ function CloseX({ onClick }: { onClick: () => void }) {
 
 export default function Prefs() {
   const karaoke = useKaraokePreference();
+  const trueBlack = useTrueBlack();
   const [syncBusy, setSyncBusy] = useState(false);
   const [section, setSection] = useState<Section>(() => {
     const s = new URLSearchParams(window.location.search).get("section");
@@ -689,6 +691,9 @@ export default function Prefs() {
     try { await setKaraokePreference(!karaoke); }
     catch { toast("Couldn’t update karaoke lyrics. Try again."); }
     finally { setSyncBusy(false); }
+  };
+  const toggleTrueBlack = () => {
+    setTrueBlack(!trueBlack).catch(() => toast("Couldn’t update true black. Try again."));
   };
   const pickLaunch = (v: string) => {
     setLaunch(v);
@@ -1019,6 +1024,9 @@ export default function Prefs() {
           <Row label="Hide on fullscreen" desc="Tuck away when another app goes fullscreen.">
             <Toggle on={hideFs} onClick={toggleHideFs} label="Hide on fullscreen" />
           </Row>
+          <Row label="True black" desc="Pure black background for OLED screens.">
+            <Toggle on={trueBlack} onClick={toggleTrueBlack} label="True black" />
+          </Row>
           <Row label="Welcome hint" desc="Show the first-run shortcuts card again." last>
             <Ghost onClick={showIntroAgain}>{introLabel}</Ghost>
           </Row>
@@ -1108,6 +1116,7 @@ export default function Prefs() {
       launch,
       startLogin,
       hideFs,
+      trueBlack,
       seenIntro,
       introLabel,
       version,

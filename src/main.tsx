@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import ErrorBoundary from "./ErrorBoundary";
 import { commands } from "./lib/backend";
 import { WINDOW_MAX } from "./lib/sizes";
+import { initTrueBlack } from "./lib/trueBlack";
 import "./index.css";
 
 // Make silent failures observable. Fire-and-forget backend calls (void
@@ -47,6 +48,10 @@ const windowName = params.get("window");
 if (windowName === "focus" || windowName === "prefs") {
   document.documentElement.dataset.opaque = "";
 }
+
+// True black (OLED): paint the mirrored preference before the first render,
+// then follow settings.json. Every window, so search, focus and prefs agree.
+void initTrueBlack();
 
 // Dev-only icon lab, browser-runnable (no Tauri): `npm run dev` → /?lab
 // import.meta.env.DEV is statically false in release builds, so the lab

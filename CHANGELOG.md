@@ -8,6 +8,10 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Added
+
+- **True black** for OLED screens, in Preferences → General. Palette's background goes from its warm near-black to pure black, so on an OLED the pixels behind it switch off instead of glowing as a dim gray box. Text and the album-art accent look the same. Focus mode changes the most.
+
 ### Changed
 
 - The pill no longer shows the song's time. The accent line along its bottom already shows how far in you are, so the title and artist get that room instead and get cut off less. The card and expanded sizes still show the time.
