@@ -161,7 +161,8 @@ pub async fn active_syncs() -> Vec<ActiveSync> {
 /// work, so this is far above any library in sight: at 500, Thien's PC
 /// filled up two weeks after a restore (2026-12-01) and every new sync
 /// deleted the one written longest ago, which is the song settled longest
-/// ago, the one heard most. 245 of the 436 restored syncs went that way.
+/// ago, the one heard most. 54 of the 436 restored syncs went that way,
+/// among them his most-played songs.
 /// At about 75 KB a sync this is a few hundred MB at most.
 const CACHE_MAX_FILES: usize = 5_000;
 /// Word syncs, beside the app's other data (the vocal trial keeps its own).
