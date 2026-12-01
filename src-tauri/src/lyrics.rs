@@ -10,6 +10,8 @@
 //! led with 3 romanized entries ahead of 4 hangul ones). Successful lookups
 //! cache to disk; misses cache in-memory per session so a track without
 //! lyrics isn't re-fetched every poll but gets another chance next launch.
+//! A song with a saved karaoke sync never goes back to LRCLIB: its sync
+//! keeps the exact text its words were timed to (`karaoke::saved_source`).
 
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -568,6 +570,24 @@ pub fn fetch(cache_dir: &Path, artist: &str, title: &str, album: &str, duration_
             return cached;
         }
     }
+    // Aged out of this cache, but a saved karaoke sync was learned on it:
+    // the same text again, not a fresh LRCLIB pick that could differ.
+    if let Some(synced) = cache_dir
+        .parent()
+        .and_then(|root| crate::karaoke::saved_source(root, &key))
+    {
+        let lyrics = Lyrics {
+            synced: Some(synced),
+            ..Lyrics::default()
+        };
+        if let Ok(json) = serde_json::to_string(&lyrics) {
+            if std::fs::create_dir_all(cache_dir).is_ok() {
+                let _ = std::fs::write(&cache_file, json);
+                evict_old(cache_dir);
+            }
+        }
+        return lyrics;
+    }
     {
         let misses = session_misses()
             .lock()
@@ -938,5 +958,30 @@ mod tests {
             Some("y")
         );
         assert!(reg.is_empty());
+    }
+
+    // Aged out of the cache with a sync saved: no LRCLIB lookup (the test
+    // has no network to give), the sync's own text comes back and is cached.
+    #[test]
+    fn cache_miss_restores_a_saved_sync_source() {
+        let root = std::env::temp_dir().join(format!("pulse-lyrics-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let key = key_for_ms("a", "b", "c", 180_000);
+        let source = "[00:01.00]one";
+        std::fs::create_dir_all(root.join("karaoke")).unwrap();
+        std::fs::write(
+            root.join("karaoke").join(format!("{key}.json")),
+            format!(r#"{{"v":5,"synced":"{source}","words":[{{"t":900,"text":"one"}}]}}"#),
+        )
+        .unwrap();
+        let cache = root.join("lyrics");
+        let got = fetch(&cache, "a", "b", "c", 180_000);
+        assert_eq!(got.synced.as_deref(), Some(source));
+        assert!(!got.offline);
+        assert_eq!(
+            cached_synced(&cache, "a", "b", "c", 180_000).as_deref(),
+            Some(source)
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

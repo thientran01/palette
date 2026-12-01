@@ -483,7 +483,21 @@ fn summarize(path: &Path, source_path: &Path) -> Option<(Option<Check>, bool)> {
     let source = std::fs::read(source_path)
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    let synced = source.as_ref().and_then(|v| v["synced"].as_str());
+    // The lyrics cache can age a song out before its sync. The sync keeps
+    // the text it was learned on, and lyrics fetched again restore it.
+    let synced: Option<String> = source
+        .as_ref()
+        .and_then(|v| v["synced"].as_str())
+        .map(str::to_owned)
+        .or_else(|| {
+            #[derive(serde::Deserialize)]
+            struct Own {
+                synced: Option<String>,
+            }
+            let own: Own = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+            own.synced
+        });
+    let synced = synced.as_deref();
     let saved = crate::karaoke::read_saved(path, synced)?;
     let lines = crate::align::parse_lrc(synced.unwrap_or_default());
     // Lines the listener fixed by hand show as fixed, whatever the aligner

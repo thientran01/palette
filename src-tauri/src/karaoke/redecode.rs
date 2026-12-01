@@ -99,7 +99,10 @@ pub(super) fn forget(sync: &Path) {
     }
 }
 
-/// At most one take file per sync the store can hold.
+/// Takes are 0.5 to 1 MB each and only spare a relearn when the decoder
+/// changes, so far fewer are kept than syncs: the newest listens' takes.
+const TAKES_MAX_FILES: usize = 500;
+
 fn evict_takes(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -109,11 +112,11 @@ fn evict_takes(dir: &Path) {
         .filter(|e| e.path().extension().is_some_and(|x| x == "ptk"))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
-    if files.len() <= CACHE_MAX_FILES {
+    if files.len() <= TAKES_MAX_FILES {
         return;
     }
     files.sort_by_key(|(t, _)| *t);
-    let excess = files.len() - CACHE_MAX_FILES;
+    let excess = files.len() - TAKES_MAX_FILES;
     for (_, path) in files.into_iter().take(excess) {
         let _ = std::fs::remove_file(path);
     }
