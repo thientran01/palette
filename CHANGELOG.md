@@ -12,6 +12,10 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 - The pill no longer shows the song's time. The accent line along its bottom already shows how far in you are, so the title and artist get that room instead and get cut off less. The card and expanded sizes still show the time.
 
+### Fixed
+
+- Learned karaoke timing no longer disappears from songs you've played many times. Palette kept only 500 songs' timing and deleted the oldest saved once it was full, which was always the song you'd known longest. It now keeps 5,000. A song whose lyrics were downloaded again also lost its timing whenever LRCLIB handed back a different upload of the same lyrics; now it gets the exact lyrics its timing was learned on, and timing that can't be used for the moment is kept instead of deleted. The Lyric syncs panel also shows songs whose lyrics had dropped out of the lyrics cache, which it used to leave out.
+
 ## [1.0.15] - 2026-11-20
 
 ### Added

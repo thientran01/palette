@@ -157,7 +157,14 @@ pub async fn active_syncs() -> Vec<ActiveSync> {
     rows
 }
 
-const CACHE_MAX_FILES: usize = 500;
+/// Saved syncs kept before the oldest written goes. Each is a few listens'
+/// work, so this is far above any library in sight: at 500, Thien's PC
+/// filled up two weeks after a restore (2026-12-01) and every new sync
+/// deleted the one written longest ago, which is the song settled longest
+/// ago, the one heard most. 54 of the 436 restored syncs went that way,
+/// among them his most-played songs.
+/// At about 75 KB a sync this is a few hundred MB at most.
+const CACHE_MAX_FILES: usize = 5_000;
 /// Word syncs, beside the app's other data (the vocal trial keeps its own).
 const KARAOKE_DIR: &str = "karaoke";
 pub(crate) const TARGET_HZ: u32 = 16_000;
@@ -923,16 +930,25 @@ fn read_store(path: &Path, synced: Option<&str>, prune: bool) -> Option<StoreFil
             .words
             .iter()
             .any(|w| w.text.chars().any(|c| c.is_ascii_digit()));
-    let expected = crate::vocal_preview::cache_recipe(path, recipe());
-    if stale_digits
-        || file.v != STORE_V
-        || (file.recipe != expected && !superseded(&file.recipe, expected))
-        || file.synced.as_deref() != Some(synced)
-    {
+    // Saved in a shape this build can never read again: gone for good.
+    if stale_digits || file.v != STORE_V || file.synced.is_none() {
         if prune {
             let _ = std::fs::remove_file(path);
             redecode::forget(path);
         }
+        return None;
+    }
+    // Not usable right now, but kept: the next full listen relearns it in
+    // place, and until then the reason may pass. The acoustic model can be
+    // missing for a while (a new PC before it was copied over, 2026-11-17,
+    // read every saved sync as the wrong recipe), and lyrics fetched again
+    // can be a different LRCLIB upload of the same song (RESCENE "Runaway"
+    // has three timed uploads, two the same length) or the original one
+    // back again.
+    let expected = crate::vocal_preview::cache_recipe(path, recipe());
+    if (file.recipe != expected && !superseded(&file.recipe, expected))
+        || file.synced.as_deref() != Some(synced)
+    {
         return None;
     }
     // Saved before the guard in commit_recording existed. Line karaoke
@@ -1070,8 +1086,35 @@ fn evict_old(cache_dir: &Path) {
     files.sort_by_key(|(t, _)| *t);
     let excess = files.len().saturating_sub(CACHE_MAX_FILES);
     for (_, path) in files.into_iter().take(excess) {
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(&path);
+        redecode::forget(&path);
     }
+}
+
+/// The timed lyrics a saved sync was learned on, so a song whose lyrics
+/// aged out of the lyrics cache gets the same text back instead of whatever
+/// LRCLIB serves now: its words are timed to that text, and a different
+/// upload would leave them unusable. None when the song has no sync, or the
+/// listener deleted it or asked for it to be learned again.
+pub(crate) fn saved_source(root: &Path, key: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Source {
+        #[serde(default)]
+        synced: Option<String>,
+        #[serde(default)]
+        words: Vec<serde::de::IgnoredAny>,
+    }
+    let path = root.join(KARAOKE_DIR).join(format!("{key}.json"));
+    if !path.is_file() {
+        return None;
+    }
+    let (deleted, refresh) = crate::sync_library::flags(root, key);
+    if deleted || refresh {
+        return None;
+    }
+    let file: Source = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    file.synced
+        .filter(|s| !s.trim().is_empty() && !file.words.is_empty())
 }
 
 fn has_file(dir: &Path, key: &str, synced: Option<&str>) -> bool {
@@ -2722,7 +2765,7 @@ mod tests {
             std::fs::read(previous_dir.join("song.json")).unwrap(),
             old_bytes
         );
-        // Re-create the baseline because its normal stale-source policy prunes it.
+        // A changed source leaves the baseline on disk; writing it again is a no-op.
         write_file(&baseline, "song", source, &original).unwrap();
         assert_eq!(std::fs::read(baseline.join("song.json")).unwrap(), saved);
         std::fs::remove_dir_all(root).unwrap();
@@ -3280,8 +3323,54 @@ mod tests {
         )
         .unwrap();
         assert!(read_file(&path, Some("[00:01.00]one")).is_empty());
-        assert!(!path.is_file());
+        assert!(
+            path.is_file(),
+            "a recipe this install doesn't run (its model missing for now) is kept"
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A sync is a few listens' work: lyrics fetched again as a different
+    // upload must not delete it, and the original text brings it back.
+    #[test]
+    fn changed_lyrics_keep_the_saved_sync() {
+        let dir =
+            std::env::temp_dir().join(format!("pulse-karaoke-relyric-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let source = "[00:01.00]one";
+        let words = vec![Word {
+            t: 900,
+            text: "one".into(),
+            end: Some(1200),
+            line_t: Some(1000),
+            ..Default::default()
+        }];
+        write_file(&dir, "song", source, &words).unwrap();
+        assert!(read_file(&dir.join("song.json"), Some("[00:01.20]one")).is_empty());
+        assert!(!has_file(&dir, "song", Some("[00:01.20]one")));
+        assert!(dir.join("song.json").is_file());
+        assert_eq!(read_file(&dir.join("song.json"), Some(source)), words);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_source_is_the_text_the_sync_was_learned_on() {
+        let root =
+            std::env::temp_dir().join(format!("pulse-karaoke-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(KARAOKE_DIR);
+        assert_eq!(saved_source(&root, "song"), None);
+        let source = "[00:01.00]one";
+        let words = vec![Word {
+            t: 900,
+            text: "one".into(),
+            ..Default::default()
+        }];
+        write_file(&dir, "song", source, &words).unwrap();
+        assert_eq!(saved_source(&root, "song").as_deref(), Some(source));
+        write_file(&dir, "empty", source, &[]).unwrap();
+        assert_eq!(saved_source(&root, "empty"), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
