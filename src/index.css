@@ -27,6 +27,17 @@
                           surface (SpotifyConnectButton) needed it */
 }
 
+/* True black (Prefs → General, src/lib/trueBlack.ts): for OLED screens,
+ * where the warm near-black keeps every pixel lit and the widget reads as a
+ * dim slab. Only the surfaces change: fg, muted, border and accent stay, so
+ * the cream text and art accent read the same, just on switched-off pixels.
+ * --surface-2 keeps a small warm lift so raised controls stay visible.
+ * :root[...] outranks the plain :root block above. */
+:root[data-true-black] {
+  --surface: 0 0 0;
+  --surface-2: 22 20 18;
+}
+
 [data-theme="light"] {
   --surface: 245 239 230;
   --surface-2: 255 252 247;

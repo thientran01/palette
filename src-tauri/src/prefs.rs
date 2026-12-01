@@ -70,8 +70,8 @@ pub fn open(app: &AppHandle, section: Option<String>) {
         .decorations(false)
         .resizable(false)
         .maximizable(false)
-        // Dark before the first paint, like focus (crate::SURFACE).
-        .background_color(crate::SURFACE)
+        // Dark before the first paint, like focus (crate::surface_color).
+        .background_color(crate::surface_color(app))
         // Born hidden so the recenter lands before the first paint shows.
         .visible(false)
         .build();
@@ -150,6 +150,7 @@ pub struct PrefsSeed {
     version: String,
     reactive_separator: bool,
     karaoke_lyrics: bool,
+    true_black: bool,
     launch_mode: String,
     start_at_login: bool,
     hide_on_fullscreen: bool,
@@ -167,6 +168,7 @@ pub async fn prefs_seed(app: AppHandle) -> PrefsSeed {
         version: app.package_info().version.to_string(),
         reactive_separator: settings::get_bool(&app, "reactive_separator", true),
         karaoke_lyrics: settings::get_bool(&app, "karaoke_lyrics", true),
+        true_black: settings::get_bool(&app, "true_black", false),
         launch_mode: settings::get_string(&app, "launch_mode")
             .unwrap_or_else(|| "card".to_string()),
         start_at_login: app.autolaunch().is_enabled().unwrap_or(false),
@@ -187,9 +189,10 @@ pub async fn prefs_seed(app: AppHandle) -> PrefsSeed {
 /// "hotkeys", autostart): those have their own typed setters that keep the
 /// tray mirror and geometry in sync, and the generic seam must never be a
 /// back door around them.
-const SETTABLE_KEYS: [&str; 6] = [
+const SETTABLE_KEYS: [&str; 7] = [
     "reactive_separator",
     "karaoke_lyrics",
+    "true_black",
     "launch_mode",
     "lastfm_api_key",
     "genius_token",

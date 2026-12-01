@@ -47,6 +47,22 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 /// recording, 2026-11-08). Keep in step with `--surface` in index.css.
 pub(crate) const SURFACE: tauri::window::Color = tauri::window::Color(20, 18, 16, 255);
 
+/// The opaque windows' first-paint color under the "True black" preference
+/// (index.css `:root[data-true-black]`, `--surface: 0 0 0`). On an OLED the
+/// warm near-black keeps every pixel lit; pure black switches them off.
+const TRUE_BLACK: tauri::window::Color = tauri::window::Color(0, 0, 0, 255);
+
+/// The first-paint color to build an opaque window with: SURFACE, or pure
+/// black when the "true_black" setting is on, so a focus or prefs open never
+/// shows a warm frame before the page paints black.
+pub(crate) fn surface_color(app: &AppHandle) -> tauri::window::Color {
+    if settings::get_bool(app, "true_black", false) {
+        TRUE_BLACK
+    } else {
+        SURFACE
+    }
+}
+
 const POLL_INTERVAL_MS: u64 = 500;
 // After a GSMTC event wakes the media loop, wait this long and drain the
 // channel before snapshotting — players fire several events per track change

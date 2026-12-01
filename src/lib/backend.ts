@@ -875,6 +875,7 @@ export interface PrefsSeed {
   version: string;
   reactive_separator: boolean;
   karaoke_lyrics: boolean;
+  true_black: boolean;
   launch_mode: string;
   start_at_login: boolean;
   hide_on_fullscreen: boolean;
@@ -964,6 +965,9 @@ export function onHotkeysChanged(cb: (h: HotkeyInfo[]) => void): () => void {
 }
 
 type SettingChange = { key: string; value: unknown };
+/** The browser mock's stand-in for settings.json "true_black" (separate from
+ * trueBlack.ts's own first-paint mirror, which also exists in Tauri). */
+const MOCK_TRUE_BLACK_KEY = "pulse.mockTrueBlack";
 const mockSettingsListeners = new Set<(change: SettingChange) => void>();
 
 /** Await registration before reading a snapshot that could become stale. */
@@ -972,6 +976,7 @@ export async function listenSettingsChanged(cb: (change: SettingChange) => void)
   mockSettingsListeners.add(cb);
   const storage = (e: StorageEvent) => {
     if (e.key === "pulse.karaokeLyrics") cb({key: "karaoke_lyrics", value: e.newValue !== "false"});
+    if (e.key === MOCK_TRUE_BLACK_KEY) cb({key: "true_black", value: e.newValue === "true"});
   };
   window.addEventListener("storage", storage);
   return () => { mockSettingsListeners.delete(cb); window.removeEventListener("storage", storage); };
@@ -1539,6 +1544,7 @@ export const commands = {
         version: mockSettings.version,
         reactive_separator: mockSettings.reactive_separator,
         karaoke_lyrics: localStorage.getItem("pulse.karaokeLyrics") !== "false",
+        true_black: localStorage.getItem(MOCK_TRUE_BLACK_KEY) === "true",
         launch_mode: mockSettings.launch_mode,
         start_at_login: mockSettings.start_at_login,
         hide_on_fullscreen: mockSettings.hide_on_fullscreen,
@@ -1556,6 +1562,13 @@ export const commands = {
     else {
       localStorage.setItem("pulse.karaokeLyrics", String(enabled));
       mockSettingsListeners.forEach(cb => cb({key: "karaoke_lyrics", value: enabled}));
+    }
+  },
+  async setTrueBlack(enabled: boolean): Promise<void> {
+    if (IN_TAURI) await invoke("set_setting", {key: "true_black", value: enabled});
+    else {
+      localStorage.setItem(MOCK_TRUE_BLACK_KEY, String(enabled));
+      mockSettingsListeners.forEach(cb => cb({key: "true_black", value: enabled}));
     }
   },
   /** Persist an inert setting (reactive separator, launch mode, Last.fm key,
