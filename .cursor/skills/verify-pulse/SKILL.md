@@ -36,6 +36,7 @@ Mock routes (same origin, same process):
 | `/?queue=empty` | Spotify connected, no playback |
 | `/?lyrics=none` | Lyrics miss |
 | `/?lyrics=words` | In-line word karaoke (local times fixture) |
+| `/?phrases` | Lyric lines with commas and a breath after each (phrase-aware wrapping); combine with `lyrics=words` |
 | `/?lyrics=<ms>` | Delayed lyric fetch |
 | `/?jump=partial` | Play-now returns `partial` |
 | `/?straggle` | Skips deliver the new title with the previous track's album and duration, then the album ~150ms later and the real duration ~500ms later, each as its own payload (the live GSMTC order) |

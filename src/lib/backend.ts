@@ -43,6 +43,10 @@ const AM_PROFILE = !IN_TAURI && new URLSearchParams(window.location.search).has(
  * word wipe — both for exercising the expanded view's art ↔ lyrics arrival
  * transition + caption states in preview. */
 const LYRICS_PARAM = IN_TAURI ? null : new URLSearchParams(window.location.search).get("lyrics");
+/** `?phrases`: mock lyric lines shaped like real ones (commas, and a breath
+ * after each comma in the word timing), for checking phrase-aware wrapping
+ * (lib/lyricWrap.ts). Default lines keep their fixed text. */
+const PHRASES_PARAM = !IN_TAURI && new URLSearchParams(window.location.search).has("phrases");
 
 /** `?nothing` forces the no-session state (player "none") so the resting
  * pulse is preview-iterable — live it appears whenever Apple Music stops
@@ -1248,16 +1252,20 @@ export const commands = {
       let n = 0;
       const verse = (from: number, to: number) => {
         for (let s = from; s <= to; s += 4) {
-          const text = `Mock lyric line ${++n} — la la la (${title})`;
+          const text = PHRASES_PARAM
+            ? `Line ${++n}, I keep on singing along, la la la (${title})`
+            : `Mock lyric line ${++n} — la la la (${title})`;
           lines.push(`${stamp(s)}${text}`);
           const parts = text.split(" ");
-          // The last word is a held note (1.3s).
+          // The last word is a held note (1.3s). With ?phrases each comma
+          // ends its word early: a 300ms breath before the next one.
           const span = 2400;
           const dt = span / (parts.length - 1);
           parts.forEach((p, i) => {
             const t = s * 1000 + i * dt;
             const last = i === parts.length - 1;
-            const end = Math.round(t + (last ? 1300 : dt));
+            const breath = PHRASES_PARAM && p.endsWith(",") ? 0.5 : 1;
+            const end = Math.round(t + (last ? 1300 : dt * breath));
             words.push({
               t: Math.round(t),
               text: last ? p : `${p} `,

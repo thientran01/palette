@@ -30,7 +30,8 @@ import { isProvisionalDuration, NO_SONG_MEMORY, rememberSong, trackIdOf, type So
 import { driveWordRows, type WordDriver, type WordRow } from "./lib/wordWipeDriver";
 import { whileShown } from "./lib/windowShown";
 import { letterSegments } from "./lib/letterFill";
-import { keepHangulWords, lyricWrapSegments } from "./lib/lyricWrap";
+import { lineSpan, panOffset } from "./lib/cardLinePan";
+import { keepHangulWords, keepPhrase, lyricWrapSegments, textPhrases, wordPhrases } from "./lib/lyricWrap";
 import {
   SETTLE_MS,
   cancelRetime,
@@ -390,16 +391,20 @@ const SCALE = {
     // 17px type (was 16px until 2026-11-08: most lines filled only a third
     // to two-thirds of the row, Thien). One step up keeps nearly every line
     // on one row; 18px and 20px were tried and Thien preferred 17. Leading
-    // 1.4 keeps the row the same height as the old 16px/1.5 one, and is
-    // tighter than the gap between lyrics, so a wrapped line reads as one.
-    row: "px-3 py-1.5 text-[17px] leading-[1.4] tracking-[0.025em]",
+    // 1.25 with 10px above and below (2026-11-29, was 1.4 with 6px, from
+    // an Apple Music critique Thien said to try): the gap between two lyrics
+    // (20px) is now clearly more than the step between a wrapped line's own
+    // rows, so each lyric reads as one unit.
+    row: "px-3 py-2.5 text-[17px] leading-[1.25] tracking-[0.025em]",
     anchor: 0.4,
     anchorMaxPx: Infinity,
     // The compact view stays full: a three-line cut left most of the panel
     // empty (Thien, 2026-11-06), so every line shows and only the
-    // brightness falls off with distance (±4 means "4 or further"). Sung and
-    // upcoming lines fade symmetrically (Thien preferred it to a dimmer past).
-    recede: { "-4": 0.25, "-3": 0.25, "-2": 0.45, "-1": 0.7, "1": 0.7, "2": 0.45, "3": 0.25, "4": 0.25 },
+    // brightness falls off with distance (±4 means "4 or further"). Sung
+    // lines sit one step dimmer than upcoming ones, so the direction of the
+    // song shows (2026-11-29, trying the Apple Music critique; on 2026-11-06
+    // Thien had preferred a symmetric fade, so revert this if it reads off).
+    recede: { "-4": 0.15, "-3": 0.15, "-2": 0.28, "-1": 0.48, "1": 0.7, "2": 0.45, "3": 0.25, "4": 0.25 },
     // Depth of field (2026-11-07, replacing the accent bar): non-current
     // ink is drawn smaller than its layout box and goes out of focus with
     // distance, so the current line is the only sharp, full-size one. The
@@ -409,8 +414,12 @@ const SCALE = {
     // Lowered ~40% after Thien found the first pass too strong (2026-11-07).
     blur: { "-4": 0.7, "-3": 0.7, "-2": 0.4, "2": 0.4, "3": 0.7, "4": 0.7 },
     // Height of the surface-colored fades at the viewport's top and bottom
-    // edges (the edge fades at the end of LyricsPanel).
-    fade: "h-7",
+    // edges (the edge fades at the end of LyricsPanel), eased (2026-11-29)
+    // so the list dissolves into the edges instead of being cut off. The
+    // bottom one is taller; the top stays short because a song starts with
+    // its first line near the top of the box.
+    fadeTop: "h-7",
+    fadeBottom: "h-14",
     chipTop: "top-8",
     chipBottom: "bottom-8",
     // Break-row dots â€” #79's original tuning: h-8 matches the base lyric row
@@ -428,7 +437,9 @@ const SCALE = {
     // The compact view's proportions scaled up (Thien, 2026-11-07: the
     // compact lyrics "look like a spotlight"): rows ~2.25× the type size,
     // normal line height, letters slightly open instead of pulled together.
-    row: "px-6 py-4 text-[44px] leading-normal tracking-[0.01em]",
+    // Same 2026-11-29 rhythm as base: tighter leading inside a wrapped
+    // line, a bigger gap between lines.
+    row: "px-6 py-6 text-[44px] leading-[1.15] tracking-[0.01em]",
     // Mid-room (0.5 of the full-height lyric box, 2026-11-06), but never
     // more than 420px down: on a tall room that left four lines above the
     // current one, and Thien wants three (2026-11-07). 420px is three
@@ -440,14 +451,16 @@ const SCALE = {
     // a whole screen the lit line should read like a theatre spotlight with
     // the rest in the dark (Thien, 2026-11-07). At most three sung lines
     // show above it (no "-4"), Thien 2026-11-07.
-    recede: { "-3": 0.1, "-2": 0.2, "-1": 0.38, "1": 0.38, "2": 0.2, "3": 0.1, "4": 0.1 },
+    // Sung lines one step dimmer than upcoming ones, as in base.
+    recede: { "-3": 0.05, "-2": 0.1, "-1": 0.24, "1": 0.38, "2": 0.2, "3": 0.1, "4": 0.1 },
     // Blur scales with the 44px type: ±1 is soft but readable.
     restScale: 0.94,
     blur: { "-3": 2.5, "-2": 1.5, "-1": 0.6, "1": 0.6, "2": 1.5, "3": 2.5, "4": 2.5 },
     // Same lighting as the compact view: the per-line fade (recede) does
     // the dimming, and the edge fades only soften the very edges of the box
     // (2026-11-07; the old 260px ramps left most lines half-faded).
-    fade: "h-[72px]",
+    fadeTop: "h-[104px]",
+    fadeBottom: "h-[104px]",
     chipTop: "top-64",
     chipBottom: "bottom-84",
     // Break-row dots scaled up for the room â€” bigger dots on a wider gap so
@@ -461,6 +474,12 @@ const SCALE = {
   },
 } as const satisfies Record<LyricsScale, unknown>;
 
+/** The lyric box's edge fades: surface over the list, eased (a linear
+ * ramp reads as a band with a hard inner edge). Overlays rather than a
+ * mask, so the text under them keeps ClearType. */
+const EDGE_FADE = (dir: "to bottom" | "to top"): string =>
+  `linear-gradient(${dir}, rgb(var(--surface)) 0%, rgb(var(--surface) / 0.86) 22%, rgb(var(--surface) / 0.55) 48%, rgb(var(--surface) / 0.22) 74%, rgb(var(--surface) / 0) 100%)`;
+
 /** Where the current line's center sits, in px from the top of a lyric
  * box `h` tall (SCALE.anchor, capped at SCALE.anchorMaxPx). */
 function anchorPx(scale: LyricsScale, h: number): number {
@@ -468,7 +487,8 @@ function anchorPx(scale: LyricsScale, h: number): number {
 }
 
 /** Recession (2026-11-06 redesign): the current line is bright and the
- * lines around it fade evenly with distance, sung and upcoming alike; any
+ * lines around it fade with distance, sung ones a step dimmer than
+ * upcoming ones since 2026-11-29; any
  * distance SCALE.recede doesn't list is hidden. Distances
  * count SUNG rows only, so a dormant (collapsed) break row never steals the
  * "next line" slot; a current break sits between its neighbors (the line
@@ -605,6 +625,133 @@ function placeAccentBar(
   shown.first = false;
 }
 
+/** The card's lyric slot (Thien, 2026-11-25, design "E"): only the
+ * current line, under the titles. A timed line fills letter by letter
+ * through the same driver and the same --lit rule as the expanded rows, so
+ * the card and expanded read as one karaoke. Before the first line and
+ * through an instrumental break it previews the next sung line, dimmed, so
+ * the slot never sits empty mid-song. Always one row: two rows looked wrong
+ * in the small card, so a line that doesn't fit pans with the singing
+ * (lib/cardLinePan.ts), with soft edges on whichever side has more text.
+ * No synced lyrics renders nothing (the caller drops the slot and the
+ * titles center). */
+export function CardLyricLine({
+  lines,
+  leadMs,
+  karaoke,
+}: {
+  lines: LyricLine[];
+  leadMs: number;
+  karaoke: boolean;
+}) {
+  const wordLead = useWordLead();
+  const idx = useLyricIndex(lines, leadMs, karaoke ? wordLead.leadMs : null);
+  let shown = idx;
+  if (shown < 0 || lines[shown]?.end !== undefined) {
+    shown = lines.findIndex((l, i) => i > idx && l.end === undefined && l.text.trim() !== "");
+  }
+  const upcoming = shown !== idx;
+  const line = shown >= 0 ? lines[shown] : undefined;
+  const next = shown >= 0 ? lines[shown + 1] : undefined;
+  const words = karaoke && !upcoming && line?.words?.length ? line.words : undefined;
+  const rowRef = useRef<HTMLParagraphElement>(null);
+  const inkRef = useRef<HTMLSpanElement>(null);
+  const lead = leadMs + wordLead.leadMs;
+  useLayoutEffect(() => {
+    const el = rowRef.current;
+    if (!el || !words) return;
+    const letters = Array.from(el.querySelectorAll<HTMLElement>("[data-word]"), (w) =>
+      Array.from(w.querySelectorAll<HTMLElement>("[data-letter]"), (l) => l.style));
+    // Hidden windows still get full-rate rAF (lib/windowShown.ts).
+    return driveWordRows([{ index: shown, words, style: el.style, el, letters }], shown, lead, whileShown(posClock), {
+      request: (cb) => requestAnimationFrame(cb),
+      cancel: (id) => cancelAnimationFrame(id),
+    });
+  }, [words, shown, lead]);
+  // The pan: a transform on the ink, written only when the rounded px
+  // changes, and a frame loop only while a line that overflows is playing.
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const ink = inkRef.current;
+    if (!row || !ink || !line) return;
+    const span = lineSpan(line, next);
+    const clock = whileShown(posClock);
+    let overflow = 0;
+    let last = -1;
+    let raf = 0;
+    let disposed = false;
+    const write = () => {
+      const x = upcoming ? 0 : panOffset(overflow, span, clock.now() + lead);
+      if (x === last) return;
+      last = x;
+      ink.style.transform = x ? `translateX(${-x}px)` : "";
+      const left = x > 0;
+      const right = x < overflow;
+      row.dataset.fade = left && right ? "both" : left ? "l" : right ? "r" : "";
+    };
+    const moving = () => clock.isPlaying() && overflow > 0 && !upcoming;
+    const tick = () => {
+      raf = 0;
+      if (disposed) return;
+      write();
+      if (moving()) raf = requestAnimationFrame(tick);
+    };
+    const kick = () => {
+      if (disposed) return;
+      write();
+      if (moving()) {
+        if (!raf) raf = requestAnimationFrame(tick);
+      } else if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    };
+    const measure = () => {
+      overflow = Math.max(0, Math.ceil(ink.offsetWidth - row.clientWidth));
+      last = -1;
+      kick();
+    };
+    measure();
+    const unsubscribe = clock.subscribe(kick);
+    // Re-measure when the row resizes or the web font lands.
+    const ro = new ResizeObserver(measure);
+    ro.observe(row);
+    ro.observe(ink);
+    return () => {
+      disposed = true;
+      unsubscribe();
+      ro.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [line, next, shown, upcoming, lead]);
+  if (!line) return null;
+  return (
+    <p
+      ref={rowRef}
+      // Remount per line: the incoming line fades in on its own (an event,
+      // not ambient motion), and the driver binds the new letter spans.
+      // Timed lines are medium in both states (like the expanded rows), so
+      // the preview's width never changes when it starts to sing.
+      key={shown}
+      className={`lyric-row card-line w-full overflow-hidden whitespace-pre text-[15px] leading-5 [animation:caption-in_140ms_var(--ease-out-tk)_both] ${
+        karaoke && line.words?.length ? "font-medium" : ""
+      } ${upcoming ? "text-muted/60" : words ? "text-muted/80" : "text-fg"}`}
+    >
+      {/* max-content wide, so it never wraps (the rows break between the
+          word boxes otherwise); pre keeps each word's trailing space. */}
+      <span ref={inkRef} className="inline-block w-max">
+        {words
+          ? words.map((w, wi) => (
+              <span key={`${w.t}-${wi}`} data-word className="inline-block">
+                {letterSegments(w.text).map((seg, si) => (seg.letter ? <span key={si} data-letter>{seg.text}</span> : seg.text))}
+              </span>
+            ))
+          : line.text}
+      </span>
+    </p>
+  );
+}
+
 /** One lyric line. Memoized so a line advance reconciles the two rows whose
  * `current` flipped instead of the whole list; clicks are delegated to the
  * list container via data-line, so rows carry no per-render closures. */
@@ -704,23 +851,46 @@ const LyricLineRow = memo(function LyricLineRow({
             </span>
           ))
         : timed
-        ? words.map((w, wi) => (
-            // Each letter fills on its own (letterFill.ts). useWordWipe
-            // writes only its --lit, so a syllable is a style
-            // write, not a re-render. The word stays one inline-block, so
-            // it never breaks across rows between its letters.
-            <span key={`${w.t}-${wi}`} data-word className="inline-block">
-              {letterSegments(w.text).map((seg, si) =>
-                seg.letter ? <span key={si} data-letter>{seg.text}</span> : seg.text)}
-            </span>
-          ))
-        : lyricWrapSegments(text).map((seg, si) =>
-            seg.keep ? (
-              <span key={si} className="whitespace-nowrap">
-                {seg.text}
+        ? // Phrases (lib/lyricWrap.ts wordPhrases): a short one is held on
+          // one row, so a wrapped line breaks where the singer breathes.
+          // pre, not nowrap: nowrap would drop each word box's trailing
+          // space at the end of its line box and run the words together.
+          wordPhrases(words).map((group) => {
+            const keep = keepPhrase(group.map((wi) => words[wi].text).join(""));
+            return (
+              <span key={group[0]} className={keep ? "whitespace-pre" : undefined}>
+                {group.map((wi) => {
+                  const w = words[wi];
+                  return (
+                    // Each letter fills on its own (letterFill.ts).
+                    // useWordWipe writes only its --lit, so a syllable is a
+                    // style write, not a re-render. The word stays one
+                    // inline-block, so it never breaks across rows between
+                    // its letters.
+                    <span key={`${w.t}-${wi}`} data-word className="inline-block">
+                      {letterSegments(w.text).map((seg, si) =>
+                        seg.letter ? <span key={si} data-letter>{seg.text}</span> : seg.text)}
+                    </span>
+                  );
+                })}
+              </span>
+            );
+          })
+        : textPhrases(text).map((phrase, pi) =>
+            keepPhrase(phrase) ? (
+              <span key={pi} className="whitespace-pre">
+                {phrase}
               </span>
             ) : (
-              seg.text
+              lyricWrapSegments(phrase).map((seg, si) =>
+                seg.keep ? (
+                  <span key={`${pi}-${si}`} className="whitespace-nowrap">
+                    {seg.text}
+                  </span>
+                ) : (
+                  seg.text
+                ),
+              )
             ),
           )}
       </span>
@@ -1333,11 +1503,13 @@ export function LyricsPanel({
        * always sit on bg-surface, so this looks the same as the old mask. */}
       <div
         aria-hidden
-        className={`pointer-events-none absolute inset-x-0 top-0 bg-linear-to-b from-surface to-surface/0 ${SCALE[scale].fade}`}
+        className={`pointer-events-none absolute inset-x-0 top-0 ${SCALE[scale].fadeTop}`}
+        style={{ background: EDGE_FADE("to bottom") }}
       />
       <div
         aria-hidden
-        className={`pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-surface to-surface/0 ${SCALE[scale].fade}`}
+        className={`pointer-events-none absolute inset-x-0 bottom-0 ${SCALE[scale].fadeBottom}`}
+        style={{ background: EDGE_FADE("to top") }}
       />
       {/* Word-lead caption: the one piece of feedback the nudge hotkeys
        * give. Same chip grammar AND the same per-scale top seat as the

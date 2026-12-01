@@ -10,7 +10,9 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ### Changed
 
-- The pill no longer shows the song's time. The accent line along its bottom already shows how far in you are, so the title and artist get that room instead and get cut off less. The card and expanded sizes still show the time.
+- The pill no longer shows the song's time. The accent line along its bottom already shows how far in you are, so the title and artist get that room instead and get cut off less. The expanded size still shows the time.
+- The card is now a mini lyrics view, and shorter. The album cover is bigger, the current lyric line sits under the title and fills as it's sung, and the accent line along the bottom shows progress like the pill. Playback controls show on the cover when you hover, and the queue sits with the size buttons.
+- Lyrics read more like a poster. A long line now wraps where the singer pauses or at a comma instead of wherever the width runs out, there's more space between lines than inside a wrapped one, lines already sung are a little dimmer than the ones coming up, and the list fades out more softly at the bottom.
 
 ### Fixed
 
