@@ -9,8 +9,12 @@
  * level"), and no fullscreen special case — Palette never repositions
  * itself in response to another app.
  *
- * Edge lines, per axis: the MARGIN_LOGICAL inset of BOTH the work area and
- * the full monitor rect, on both sides; the nearest within RAIL_PX wins.
+ * Edge lines, per axis: the edges of BOTH the work area and the full
+ * monitor rect, on both sides; the nearest within RAIL_PX wins. A snap puts
+ * the visible shell FLUSH on the line — no inset (the 12px margin it used to
+ * keep was removed 2026-12-02 on Thien's verdict, over a fullscreen game:
+ * the gap "looks weird"). The footprint carries a transparent GUTTER_LOGICAL
+ * band around the shell, so flush means that band hangs off-screen.
  * Left/right/top the two rects coincide, so there is one line. The bottom
  * has two ~a-taskbar apart — above the taskbar (the familiar seat) and
  * flush with the true screen bottom. That second line is what retires the
@@ -73,11 +77,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_TOPMOST,
 };
 
-/// Gap between the widget and the screen edges when an axis snaps, in
-/// logical px.
-const MARGIN_LOGICAL: f64 = 12.0;
+/// The transparent band between the placement footprint (the MODE_SIZES box)
+/// and the visible shell, per side, in logical px: App.tsx SHELL_SEAT's 1.5
+/// inset = SHELL_GUTTER_PX / 2. Keep in sync. Snapping and seating put the
+/// SHELL flush on the screen edge, so every footprint edge line sits this far
+/// PAST the edge, and the clamps let the footprint (and the window) hang off
+/// by exactly this much — no more, or the shell itself would go off-screen.
+const GUTTER_LOGICAL: f64 = 6.0;
 /// The ONLY snap: a drop within this of an edge line settles that axis onto
-/// the margin rail. Per-axis and independent, so a drop near the left edge
+/// the edge. Per-axis and independent, so a drop near the left edge
 /// tidies X and leaves Y exactly where it landed. Mid-screen drops stand
 /// untouched — this is the whole placement rule, there is no corner magnet.
 const RAIL_PX: f64 = 24.0;
@@ -302,19 +310,32 @@ fn nearest_corner(cx: i32, cy: i32, wa: &WorkArea) -> Corner {
     }
 }
 
-/// Physical top-left that puts a w×h window in `corner` of `wa`. When the
-/// window outgrows the work area, keep the top-left reachable (chromeless
+/// Physical top-left that puts a w×h footprint in `corner` of `wa` with its
+/// shell flush on both edges (the `gutter` band hangs off). When the
+/// footprint outgrows the work area, keep the top-left reachable (chromeless
 /// window — the drag surface must stay on-screen) and accept overflow.
-fn corner_origin(corner: Corner, wa: &WorkArea, w: i32, h: i32, margin: i32) -> (i32, i32) {
+fn corner_origin(corner: Corner, wa: &WorkArea, w: i32, h: i32, gutter: i32) -> (i32, i32) {
+    let wa = outset(wa, gutter);
     let x = match corner {
-        Corner::TopLeft | Corner::BottomLeft => wa.x + margin,
-        Corner::TopRight | Corner::BottomRight => wa.x + wa.w - w - margin,
+        Corner::TopLeft | Corner::BottomLeft => wa.x,
+        Corner::TopRight | Corner::BottomRight => wa.x + wa.w - w,
     };
     let y = match corner {
-        Corner::TopLeft | Corner::TopRight => wa.y + margin,
-        Corner::BottomLeft | Corner::BottomRight => wa.y + wa.h - h - margin,
+        Corner::TopLeft | Corner::TopRight => wa.y,
+        Corner::BottomLeft | Corner::BottomRight => wa.y + wa.h - h,
     };
     (x.max(wa.x), y.max(wa.y))
+}
+
+/// `r` grown by `d` on every side: the rect a footprint may fill when its
+/// outer `d` px are transparent gutter that is allowed past the screen edge.
+fn outset(r: &WorkArea, d: i32) -> WorkArea {
+    WorkArea {
+        x: r.x - d,
+        y: r.y - d,
+        w: r.w + 2 * d,
+        h: r.h + 2 * d,
+    }
 }
 
 /// One SetWindowPos: move, or move+resize when `size` is given.
@@ -380,31 +401,26 @@ fn settle_target(
     rails: bool,
 ) -> (Corner, (i32, i32)) {
     let (fw, fh) = fsize;
-    let margin = (MARGIN_LOGICAL * scale).round() as i32;
-    // Clamp first: a half-off-screen drop lands flush, and its now-margin-off
-    // distance is the rails' problem below.
-    let (x, y) = clamp_origin(fpos, &rects.mon, fw, fh);
+    let g = (GUTTER_LOGICAL * scale).round() as i32;
+    // The rects as the FOOTPRINT sees them: its transparent gutter may hang
+    // past the screen edge, so "shell flush on the edge" is the footprint
+    // flush on the outset rect.
+    let work = outset(&rects.work, g);
+    let mon = outset(&rects.mon, g);
+    // Clamp first: a half-off-screen drop lands with the shell flush on the
+    // monitor edge, which is also a rail line, so it stays there.
+    let (x, y) = clamp_origin(fpos, &mon, fw, fh);
     let (x, y) = if rails {
         let rail = (RAIL_PX * scale).round() as i32;
         (
             snap_axis(
                 x,
-                [
-                    rects.work.x + margin,
-                    rects.work.x + rects.work.w - fw - margin,
-                    rects.mon.x + margin,
-                    rects.mon.x + rects.mon.w - fw - margin,
-                ],
+                [work.x, work.x + work.w - fw, mon.x, mon.x + mon.w - fw],
                 rail,
             ),
             snap_axis(
                 y,
-                [
-                    rects.work.y + margin,
-                    rects.work.y + rects.work.h - fh - margin,
-                    rects.mon.y + margin,
-                    rects.mon.y + rects.mon.h - fh - margin,
-                ],
+                [work.y, work.y + work.h - fh, mon.y, mon.y + mon.h - fh],
                 rail,
             ),
         )
@@ -693,7 +709,8 @@ fn placement_rect(
 }
 
 /// The window origin that puts a settled footprint at `landing`, plus a
-/// safety clamp keeping the WINDOW itself on-screen. The clamp is inert on
+/// safety clamp keeping the WINDOW itself on-screen (bar its transparent
+/// `gutter`, which may hang off so a flush shell isn't nudged back in). The clamp is inert on
 /// any display taller than ~832 logical px — the corner tracks the widget's
 /// screen quadrant, so the window always fits — and exists only so that on a
 /// short display, stepping UP the mode ladder (which grows the shell to fill
@@ -704,9 +721,15 @@ fn window_origin(
     win: (i32, i32),
     fp: (i32, i32),
     rect: &WorkArea,
+    gutter: i32,
 ) -> (i32, i32) {
     let (ox, oy) = corner_offset(corner, win, fp);
-    clamp_origin((landing.0 - ox, landing.1 - oy), rect, win.0, win.1)
+    clamp_origin(
+        (landing.0 - ox, landing.1 - oy),
+        &outset(rect, gutter),
+        win.0,
+        win.1,
+    )
 }
 
 /// The interactive rect for the click-through gate: footprint_rect, but the
@@ -791,8 +814,9 @@ fn settle_release(window: &WebviewWindow) {
         return;
     };
     let scale = window.scale_factor().unwrap_or(1.0);
+    let gutter = (GUTTER_LOGICAL * scale).round() as i32;
     let (corner, landing) = settle_target((fx, fy), (fw, fh), &rects, scale, true);
-    let target = window_origin(corner, landing, (w, h), (fw, fh), &rects.mon);
+    let target = window_origin(corner, landing, (w, h), (fw, fh), &rects.mon, gutter);
     // A real corner CHANGE glides the shell to its new seat (App.tsx FLIP) —
     // open the hit-rect grace window for that visible glide. The native glide
     // below runs the compensating distance in the OPPOSITE direction over the
@@ -871,7 +895,7 @@ pub fn set_window_size(
     let scale = window.scale_factor().unwrap_or(1.0);
     let w = (width * scale).round() as i32;
     let h = (height * scale).round() as i32;
-    let margin = (MARGIN_LOGICAL * scale).round() as i32;
+    let gutter = (GUTTER_LOGICAL * scale).round() as i32;
     // The corner dock::init seeded IS the quit-time corner; placement_rect
     // reads it to find the widget inside the restored window rect. None →
     // anchored_rect's whole-window fallback, and no rails (railing the
@@ -905,15 +929,15 @@ pub fn set_window_size(
             let (corner, landing) = settle_target((fx, fy), (fw, fh), &rects, scale, seeded);
             (
                 corner,
-                window_origin(corner, landing, (w, h), (fw, fh), &rects.mon),
+                window_origin(corner, landing, (w, h), (fw, fh), &rects.mon, gutter),
             )
         }
         Err(_) => {
             let corner = Corner::BottomRight;
-            let seat = corner_origin(corner, &rects.work, mw, mh, margin);
+            let seat = corner_origin(corner, &rects.work, mw, mh, gutter);
             (
                 corner,
-                window_origin(corner, seat, (w, h), (mw, mh), &rects.mon),
+                window_origin(corner, seat, (w, h), (mw, mh), &rects.mon, gutter),
             )
         }
     };
@@ -1241,7 +1265,34 @@ mod tests {
     fn near_left_edge_snaps_x_and_holds_y() {
         // Thien's screenshot 1 + the sentence that defines this whole change:
         // "align with the nearest edge... and stay at that Y level."
-        assert_eq!(settle((20, 137)).1, (12, 137));
+        // The footprint lands 6px past the edge: that's the transparent
+        // gutter, so the visible shell sits flush at x = 0.
+        assert_eq!(settle((10, 137)).1, (-6, 137));
+    }
+
+    #[test]
+    fn a_snapped_shell_is_flush_on_every_edge() {
+        // Thien, 2026-12-02, over a fullscreen game: the old 12px inset
+        // "looks weird" — keep the snap, land on the very edge. The SHELL is
+        // the footprint minus the 6px gutter per side (App.tsx SHELL_SEAT).
+        let g = 6;
+        let shell = |(x, y): (i32, i32)| (x + g, y + g, x + PILL.0 - g, y + PILL.1 - g);
+        let (l, t, _, _) = shell(settle((5, 5)).1);
+        assert_eq!((l, t), (0, 0));
+        let (_, _, r, b) = shell(settle((1610, 1040)).1);
+        assert_eq!((r, b), (1920, 1080), "flush with the true screen corner");
+        let (_, _, _, b) = shell(settle((800, 985)).1);
+        assert_eq!(b, 1032, "flush on top of the taskbar");
+    }
+
+    #[test]
+    fn default_seat_is_flush_too() {
+        // reset_position / first launch: bottom-right of the WORK AREA, shell
+        // touching both the right edge and the taskbar.
+        let seat = corner_origin(Corner::BottomRight, &screen().work, PILL.0, PILL.1, 6);
+        assert_eq!(seat, (1920 - 300 + 6, 1032 - 48 + 6));
+        // And it's a resting point: settling it again changes nothing.
+        assert_eq!(settle(seat).1, seat);
     }
 
     #[test]
@@ -1249,7 +1300,7 @@ mod tests {
         // 60px off BOTH of the bottom-right seat's lines — inside the old
         // MAGNET_PX (80), so this used to be yanked into the corner seat.
         // Now each axis is beyond RAIL_PX, so it stands exactly as dropped.
-        let seat = (1920 - 300 - 12, 1032 - 48 - 12);
+        let seat = (1920 - 300 + 6, 1032 - 48 + 6);
         assert_eq!(
             settle((seat.0 - 60, seat.1 - 60)).1,
             (seat.0 - 60, seat.1 - 60)
@@ -1259,13 +1310,13 @@ mod tests {
     #[test]
     fn one_axis_snapping_never_drags_the_other() {
         // Near the right edge, mid-height: X rails, Y is untouched.
-        assert_eq!(settle((1920 - 300 - 20, 500)).1, (1920 - 300 - 12, 500));
+        assert_eq!(settle((1920 - 300 - 10, 500)).1, (1920 - 300 + 6, 500));
     }
 
     #[test]
     fn bottom_axis_picks_the_nearer_of_two_lines() {
-        let above_taskbar = 1032 - 48 - 12; // 972
-        let flush_bottom = 1080 - 48 - 12; // 1020
+        let above_taskbar = 1032 - 48 + 6; // 990
+        let flush_bottom = 1080 - 48 + 6; // 1038
         let y_of = |y: i32| settle((400, y)).1 .1;
         // A few px under the work-area line: still nearest THAT line, pulled
         // back up rather than dropped onto the taskbar.
@@ -1284,12 +1335,12 @@ mod tests {
 
     #[test]
     fn clamps_the_footprint_on_screen() {
-        // Flung off the top-left: the VISIBLE widget comes back, and lands on
-        // the rails it now sits within.
-        assert_eq!(settle((-500, -500)).1, (12, 12));
-        // Off the bottom-right: clamped flush to the monitor rect, which is
-        // inside RAIL_PX of the flush lines, so it tidies onto them.
-        assert_eq!(settle((5000, 5000)).1, (1920 - 300 - 12, 1080 - 48 - 12));
+        // Flung off the top-left: the VISIBLE widget comes back, shell flush
+        // in the corner (only the transparent gutter stays off-screen).
+        assert_eq!(settle((-500, -500)).1, (-6, -6));
+        // Off the bottom-right: clamped with the shell flush on the monitor
+        // rect, which is exactly the flush rail.
+        assert_eq!(settle((5000, 5000)).1, (1920 - 300 + 6, 1080 - 48 + 6));
     }
 
     #[test]
@@ -1309,7 +1360,8 @@ mod tests {
     #[test]
     fn launch_settle_clamps_without_railing() {
         // rails=false (no footprint reported yet): a free position survives
-        // verbatim, and an off-screen one is only pulled back in.
+        // verbatim, and an off-screen one is only pulled back in (to within
+        // the gutter).
         let win = (380, 440);
         assert_eq!(
             settle_target((900, 300), win, &screen(), 1.0, false).1,
@@ -1317,7 +1369,7 @@ mod tests {
         );
         assert_eq!(
             settle_target((-999, 3000), win, &screen(), 1.0, false).1,
-            (0, 1080 - 440)
+            (-6, 1080 - 440 + 6)
         );
     }
 
@@ -1341,7 +1393,7 @@ mod tests {
             (400, 700),
         ] {
             let (corner, landing) = settle(drop);
-            let origin = window_origin(corner, landing, win, PILL, &rects.mon);
+            let origin = window_origin(corner, landing, win, PILL, &rects.mon, 6);
             let (ox, oy) = corner_offset(corner, win, PILL);
             assert_eq!(
                 (origin.0 + ox, origin.1 + oy),
@@ -1376,12 +1428,13 @@ mod tests {
         // expanded mode that FILLS the window would paint there.
         let (corner, landing) = settle_target((600, 360), PILL, &short, 1.0, true);
         assert_eq!(corner, Corner::BottomRight);
-        let origin = window_origin(corner, landing, win, PILL, &short.mon);
-        assert!(origin.1 >= 0, "window hangs off the top: {origin:?}");
+        let origin = window_origin(corner, landing, win, PILL, &short.mon, 6);
+        // Only the 6px transparent gutter may hang off.
+        assert!(origin.1 >= -6, "window hangs off the top: {origin:?}");
         // Inert on anything taller than ~832px — the offset applies untouched.
         let (c, l) = settle((600, 560));
         assert_eq!(
-            window_origin(c, l, win, PILL, &screen().mon),
+            window_origin(c, l, win, PILL, &screen().mon, 6),
             (l.0, l.1 - 392)
         );
     }
@@ -1491,10 +1544,17 @@ pub fn reset_position(app: &AppHandle) {
     set_corner(app, &dock, Corner::BottomRight, true);
     emit_corner(&window, Corner::BottomRight);
     let scale = window.scale_factor().unwrap_or(1.0);
-    let margin = (MARGIN_LOGICAL * scale).round() as i32;
+    let gutter = (GUTTER_LOGICAL * scale).round() as i32;
     // Seat the VISIBLE widget, then derive the window origin from it — the
     // same footprint-space rule as a drag release.
-    let seat = corner_origin(Corner::BottomRight, &rects.work, fw, fh, margin);
-    let target = window_origin(Corner::BottomRight, seat, (w, h), (fw, fh), &rects.mon);
+    let seat = corner_origin(Corner::BottomRight, &rects.work, fw, fh, gutter);
+    let target = window_origin(
+        Corner::BottomRight,
+        seat,
+        (w, h),
+        (fw, fh),
+        &rects.mon,
+        gutter,
+    );
     animate_to(&window, (pos.x, pos.y), target);
 }

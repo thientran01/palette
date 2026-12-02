@@ -343,7 +343,9 @@ function writeLaunchMode(v: string) {
 }
 
 /** The 6px transparent gutter per side between the window edge and shell —
- * 2× SHELL_SEAT's 1.5 inset. Change the seat inset, change this too. */
+ * 2× SHELL_SEAT's 1.5 inset. Change the seat inset, change this too, and
+ * dock.rs GUTTER_LOGICAL (edge snaps hang this gutter off-screen so the
+ * shell lands flush). */
 const SHELL_GUTTER_PX = 12;
 /** What the shell's chrome takes from the window before content: the 6px
  * gutter per side (SHELL_SEAT's 1.5 inset) + the shell's 1px border per
