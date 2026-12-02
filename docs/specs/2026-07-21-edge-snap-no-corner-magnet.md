@@ -27,7 +27,10 @@ anchor) — it just stops *pulling*. `MAGNET_PX` and its branch are deleted.
 
 ### Edge lines
 
-Per axis, the candidate lines are the `MARGIN_LOGICAL` (12px) insets of **both**
+> **2026-12-02:** the near-edge snap and its 12px inset are gone. The only correction left
+> is the on-screen clamp, flush to the edge (`GUTTER_LOGICAL` in dock.rs); see `2026-12-02-no-edge-snap-clamp-only.md`.
+
+Per axis, the candidate lines were the `MARGIN_LOGICAL` (12px) insets of **both**
 the work area and the full monitor rect, on both sides. Nearest candidate within
 `RAIL_PX` wins; ties are impossible in practice (the two rects differ by the
 taskbar's thickness, ~48px).
