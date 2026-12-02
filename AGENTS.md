@@ -23,7 +23,7 @@ Before opening a PR, run what CI runs: `npm run build`, `npm test`, and `cargo t
 
 Chrome is neutral. Album-art color is an accent only and never colors text or chrome. No glow. Nothing moves ambiently except the waveform bars and the resting pulse. Use the `EASE`/`DUR` tokens.
 
-Already tried and rejected, so don't re-propose them: idle-driven behaviors, snapping to corners, waveform animation on track change, and a badge for the controlled app.
+Already tried and rejected, so don't re-propose them: idle-driven behaviors, snapping to corners or to a nearby edge (only the off-screen clamp remains), waveform animation on track change, and a badge for the controlled app.
 
 ## Releases
 
