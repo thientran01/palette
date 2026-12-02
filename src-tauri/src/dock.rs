@@ -660,8 +660,9 @@ fn placement_rect(
 /// `gutter`, which may hang off so a flush shell isn't nudged back in). The
 /// clamp is inert on any display taller than ~832 logical px — the corner
 /// tracks the widget's screen quadrant, so the window always fits — and
-/// exists only so that on a short display, stepping UP the mode ladder (which grows the shell to fill
-/// the window) can't paint the widget off the edge.
+/// exists only so that on a short display, stepping UP the mode ladder
+/// (which grows the shell to fill the window) can't paint the widget off the
+/// edge.
 fn window_origin(
     corner: Corner,
     landing: (i32, i32),
