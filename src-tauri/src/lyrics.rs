@@ -163,6 +163,16 @@ fn session_misses() -> &'static Mutex<HashSet<String>> {
 }
 
 pub(crate) fn key_for(artist: &str, title: &str, album: &str, duration_s: i64) -> String {
+    // An Apple Music song shares its Spotify twin's key (twins.rs).
+    if let Some((artist, title, album, duration_s)) =
+        crate::twins::resolve(artist, title, album, duration_s)
+    {
+        return hash_key(&artist, &title, &album, duration_s);
+    }
+    hash_key(artist, title, album, duration_s)
+}
+
+fn hash_key(artist: &str, title: &str, album: &str, duration_s: i64) -> String {
     let mut h = DefaultHasher::new();
     // "v2" = the 2026-07-10 original-script preference: resalted so tracks
     // cached under the old picker (possibly romanized) refetch once; the
@@ -173,6 +183,12 @@ pub(crate) fn key_for(artist: &str, title: &str, album: &str, duration_s: i64) -
 
 pub(crate) fn key_for_ms(artist: &str, title: &str, album: &str, duration_ms: i64) -> String {
     key_for(artist, title, album, (duration_ms + 500) / 1000)
+}
+
+/// The key this identity had before twins.rs: what an Apple Music song's
+/// syncs were saved under before it resolved to a Spotify twin.
+pub(crate) fn own_key_for_ms(artist: &str, title: &str, album: &str, duration_ms: i64) -> String {
+    hash_key(artist, title, album, (duration_ms + 500) / 1000)
 }
 
 pub(crate) fn cached_synced(
@@ -562,7 +578,15 @@ pub fn fetch(cache_dir: &Path, artist: &str, title: &str, album: &str, duration_
     }
     // Round (not truncate) — players report ms jitter around second boundaries.
     let duration_s = (duration_ms + 500) / 1000;
-    let key = key_for(artist, title, album, duration_s);
+    // Look an Apple Music song up under its Spotify twin's names (twins.rs):
+    // its "X - Single" album is what makes the exact /api/get 404. One
+    // resolve names both the lookup and the cache file.
+    let twin = crate::twins::resolve(artist, title, album, duration_s);
+    let (artist, title, album) = match &twin {
+        Some((a, t, al, _)) => (a.as_str(), t.as_str(), al.as_str()),
+        None => (artist, title, album),
+    };
+    let key = hash_key(artist, title, album, duration_s);
 
     let cache_file: PathBuf = cache_dir.join(format!("{key}.json"));
     if let Ok(raw) = std::fs::read_to_string(&cache_file) {

@@ -68,7 +68,8 @@ pub enum Fix {
 
 /// Sample-index → track-position map for one recording: a least-squares
 /// line through the anchors the media loop's (position_ms, position_at_ms)
-/// pairs give while recording (`fit`), or a single projected origin at the
+/// pairs give while recording (`fit`; for a whole-second player, the overlap
+/// of its floor windows, `fit_floored`), or a single projected origin at the
 /// nominal rate when there aren't enough (`from_origin`). Never UI-visible —
 /// the frontend clock owns display position; this maps captured samples
 /// onto the player's own timeline for alignment (the same carve-out as
@@ -83,7 +84,8 @@ pub struct TimeMap {
     pub clamped: bool,
     pub residual_rms_ms: f64,
     pub n_anchors: usize,
-    /// Jitter outliers dropped before the final fit.
+    /// Jitter outliers dropped before the final fit (on the floored path:
+    /// the clamped zero pairs a song reports before it starts).
     pub dropped: usize,
     pub from_origin: bool,
 }
@@ -91,12 +93,16 @@ pub struct TimeMap {
 /// Shared-mode WASAPI shares the player's engine clock, so real drift is
 /// ~0: a slope this far off nominal means bad anchors, not a fast clock.
 const SLOPE_CLAMP: f64 = 0.005;
-/// Anchor residual treated as jitter (Apple Music floors positions to
-/// whole seconds): dropped, the line refit once.
+/// Anchor residual treated as jitter on the least-squares path: dropped, the
+/// line refit once. (Apple Music's whole-second floors take `fit_floored`.)
 pub const OUTLIER_MS: f64 = 1200.0;
 /// Beyond this a pair is a seek, not jitter — past Apple Music's 2s band.
 /// karaoke.rs aborts the recording on it.
 pub const SEEK_RESIDUAL_MS: f64 = 2500.0;
+/// Apple Music's position granularity (see `TimeMap::fit_floored`).
+const FLOOR_STEP_MS: i64 = 1000;
+/// Floored pairs past zero needed before their windows say anything.
+const FLOOR_MIN_ANCHORS: usize = 4;
 
 impl TimeMap {
     pub fn from_origin(origin_ms: i64, sample_rate: u32) -> Self {
@@ -120,6 +126,9 @@ impl TimeMap {
         if anchors.len() < 2 {
             return Self::from_origin(origin_ms, sample_rate);
         }
+        if let Some(map) = Self::fit_floored(anchors, nominal) {
+            return map;
+        }
         let mut pts: Vec<(f64, f64)> = anchors.iter().map(|&(i, p)| (i as f64, p as f64)).collect();
         let mut map = Self::solve(&pts, nominal);
         let keep: Vec<(f64, f64)> = pts
@@ -134,6 +143,67 @@ impl TimeMap {
             map.dropped = dropped;
         }
         map
+    }
+
+    /// Apple Music reports floor(true position) in whole seconds, pushed
+    /// every ~1.025s, so its pairs form a sawtooth that sits 0 to 1000ms
+    /// BELOW the truth and sweeps through that range every ~40 pushes. A
+    /// least-squares line through it lands ~500ms late on average and tilts
+    /// with wherever the teeth fall: Andless (2026-11-30) fit 1444ms early
+    /// at sample 0 with a slope 0.14% slow, when the pairs pinned the truth
+    /// to within 15ms. Each pair says the truth lies in [reported,
+    /// reported + 1000), so on the nominal slope (shared-mode WASAPI rides
+    /// the player's clock) the truth is where those windows overlap.
+    /// None unless every pair is a whole second and enough are past zero.
+    fn fit_floored(anchors: &[(usize, i64)], nominal: f64) -> Option<Self> {
+        if anchors.iter().any(|&(_, p)| p % FLOOR_STEP_MS != 0) {
+            return None;
+        }
+        // A pair at 0 is the player clamping a song that has not started
+        // yet (its audio is already arriving), not a floor of the truth.
+        let mut r: Vec<f64> = anchors
+            .iter()
+            .filter(|&&(_, p)| p > 0)
+            .map(|&(i, p)| p as f64 - nominal * i as f64)
+            .collect();
+        if r.len() < FLOOR_MIN_ANCHORS {
+            return None;
+        }
+        r.sort_by(f64::total_cmp);
+        let n = r.len();
+        // Past a handful of pairs, strays on each side (a delivery hiccup
+        // stamping a pair late) are not allowed to close the window: one,
+        // or one in twenty on a long recording.
+        let k = if n >= 8 { (n / 20).max(1) } else { 0 };
+        let step = FLOOR_STEP_MS as f64;
+        let lo = r[n - 1 - k];
+        let hi = r[k] + step;
+        let mean = r.iter().sum::<f64>() / n as f64;
+        // Disjoint windows (lag noise wider than the sweep) or a phase that
+        // never swept: the floor's mean bias is half a step.
+        let intercept = if lo <= hi {
+            (lo + hi) / 2.0
+        } else {
+            mean + step / 2.0
+        };
+        // Spread around the window's center, floored at a full sweep's
+        // (step/sqrt 12, ~289ms): a short recording whose few pairs drift
+        // only 25ms apart still lands anywhere in [0, step) of its fit, so it
+        // must never earn karaoke's 500ms tight seek band.
+        let rss: f64 = r
+            .iter()
+            .map(|&v| (v + step / 2.0 - intercept).powi(2))
+            .sum();
+        Some(Self {
+            intercept_ms: intercept,
+            slope_ms: nominal,
+            nominal_slope_ms: nominal,
+            clamped: false,
+            residual_rms_ms: (rss / n as f64).sqrt().max(step / 12f64.sqrt()),
+            n_anchors: n,
+            dropped: anchors.len() - n,
+            from_origin: false,
+        })
     }
 
     fn solve(pts: &[(f64, f64)], nominal: f64) -> Self {
@@ -1211,12 +1281,75 @@ mod tests {
         assert!(map.residual_rms_ms < 30.0, "{map:?}");
     }
 
+    /// Sub-second noise BELOW the truth (not whole seconds, so least
+    /// squares): the line lands low by about the noise's mean. Whole-second
+    /// floors take `fit_floored` instead (see
+    /// `whole_second_pairs_pin_the_truth_not_the_floor`).
     #[test]
-    fn floored_positions_average_out() {
+    fn one_sided_noise_biases_least_squares() {
         let map = TimeMap::fit(&anchors(|k| -((k as i64 * 337) % 1000)), 16_000, 0);
         let bias = map.intercept_ms - 700.0;
         assert!(bias > -800.0 && bias < -200.0, "{map:?}");
         assert!(!map.clamped, "{map:?}");
+    }
+
+    /// Apple Music's push profile measured on Andless (2026-11-30): pushes
+    /// every ~1025ms, positions floored to whole seconds, the first pushes
+    /// clamped to 0 while the song's audio was already arriving.
+    fn apple_music_pairs(truth_at_zero_ms: f64, pushes: usize) -> Vec<(usize, i64)> {
+        (0..pushes)
+            .map(|k| {
+                let idx = 5_248 + k * 16_400;
+                let truth = truth_at_zero_ms + idx as f64 / 16.0;
+                (idx, ((truth / 1000.0).floor() * 1000.0).max(0.0) as i64)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn whole_second_pairs_pin_the_truth_not_the_floor() {
+        // Andless's least-squares fit sat 1444ms early with a 0.14% slow
+        // slope against a truth these pairs pin to -1071ms.
+        let map = TimeMap::fit(&apple_music_pairs(-1_071.0, 156), 16_000, 18);
+        assert!((map.intercept_ms + 1_071.0).abs() < 30.0, "{map:?}");
+        assert_eq!(map.slope_ms, map.nominal_slope_ms, "{map:?}");
+        assert_eq!(
+            map.dropped, 2,
+            "the clamped zeros are not evidence: {map:?}"
+        );
+        // Still coarse: never mistaken for a ms-precise player.
+        assert!(map.residual_rms_ms > 200.0, "{map:?}");
+        // Late in the song the words land where the singer is.
+        let idx = 2_500_000;
+        assert!((map.pos_ms(idx) as f64 - (-1_071.0 + idx as f64 / 16.0)).abs() < 30.0);
+    }
+
+    #[test]
+    fn a_few_whole_second_pairs_stay_inside_the_floor_window() {
+        for truth in [-300.0, 250.0, 999.0, 4_321.0] {
+            let pairs = apple_music_pairs(truth, 6);
+            let map = TimeMap::fit(&pairs, 16_000, 0);
+            assert!(!map.from_origin);
+            // A few pairs sit only ~25ms apart, yet each may land anywhere in
+            // the floor's second: never precise enough for a tight seek band.
+            if map.dropped == 0 && map.n_anchors >= 4 {
+                assert!(map.residual_rms_ms > 250.0, "truth {truth}: {map:?}");
+            }
+            // Every pair is a floor of the truth: the fit never sits below one.
+            for &(idx, p) in pairs.iter().filter(|&&(_, p)| p > 0) {
+                let r = map.residual_ms(idx, p);
+                assert!((-1.0..=1_000.0).contains(&r), "truth {truth}: {r} {map:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn precise_pairs_never_take_the_floored_path() {
+        // One pair off the whole second (Spotify) keeps least squares.
+        let mut pairs = apple_music_pairs(-1_071.0, 20);
+        pairs[10].1 += 437;
+        let map = TimeMap::fit(&pairs, 16_000, 0);
+        assert_eq!(map.dropped, 0, "{map:?}");
     }
 
     #[test]

@@ -213,6 +213,7 @@ pub fn init(app: &AppHandle) {
         let tracker = app.state::<Tracker>();
         lock(&tracker).index_ready = true;
         tracker.index_built.notify_all();
+        crate::twins::mark_ready();
         return;
     };
     let path = log_path(&dir);
@@ -250,6 +251,7 @@ pub fn init(app: &AppHandle) {
         inner.index_ready = true;
         drop(inner);
         tracker.index_built.notify_all();
+        crate::twins::mark_ready();
     });
 }
 
@@ -276,6 +278,9 @@ fn load_index(path: &Path) -> (Vec<IndexEntry>, u64) {
     let mut out = Vec::new();
     for line in raw.split_inclusive(|b| *b == b'\n') {
         if let Ok(e) = serde_json::from_slice::<HistoryEntry>(line) {
+            // Past listens teach which Apple Music songs have a Spotify
+            // twin to share lyrics and syncs with (twins.rs).
+            crate::twins::learn(&e.player, &e.artist, &e.title, &e.album, e.duration_ms);
             out.push(IndexEntry {
                 started_at_ms: e.started_at_ms,
                 offset,
@@ -441,6 +446,13 @@ impl Inner {
         let dir = self.dir.clone()?;
         match append(&dir, &entry) {
             Ok(offset) => {
+                crate::twins::learn(
+                    &entry.player,
+                    &entry.artist,
+                    &entry.title,
+                    &entry.album,
+                    entry.duration_ms,
+                );
                 self.index.push(IndexEntry {
                     started_at_ms: entry.started_at_ms,
                     offset,
@@ -641,6 +653,7 @@ pub async fn clear_history(app: AppHandle) -> bool {
         return false;
     };
     let _ = std::fs::remove_file(log_path(&dir));
+    crate::twins::forget_spotify();
     if let Some(td) = thumbs_dir(&app) {
         let _ = std::fs::remove_dir_all(&td);
     }

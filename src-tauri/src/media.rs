@@ -809,6 +809,12 @@ fn base_snapshot(session: &Session) -> (NowPlaying, bool) {
     if duration_ms > 0 {
         position_ms = position_ms.clamp(0, duration_ms);
     }
+    // Before anything keys this song: an Apple Music identity may share its
+    // Spotify twin's lyrics and sync (twins.rs). Spotify twins come from
+    // finished listens only (history.rs).
+    if player == "apple_music" {
+        crate::twins::learn(&player, &artist, &title, &album, duration_ms);
+    }
 
     (
         NowPlaying {
