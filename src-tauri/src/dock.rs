@@ -657,10 +657,10 @@ fn placement_rect(
 
 /// The window origin that puts a settled footprint at `landing`, plus a
 /// safety clamp keeping the WINDOW itself on-screen (bar its transparent
-/// `gutter`, which may hang off so a flush shell isn't nudged back in). The clamp is inert on
-/// any display taller than ~832 logical px — the corner tracks the widget's
-/// screen quadrant, so the window always fits — and exists only so that on a
-/// short display, stepping UP the mode ladder (which grows the shell to fill
+/// `gutter`, which may hang off so a flush shell isn't nudged back in). The
+/// clamp is inert on any display taller than ~832 logical px — the corner
+/// tracks the widget's screen quadrant, so the window always fits — and
+/// exists only so that on a short display, stepping UP the mode ladder (which grows the shell to fill
 /// the window) can't paint the widget off the edge.
 fn window_origin(
     corner: Corner,
@@ -922,7 +922,7 @@ pub fn set_hit_size(dock: State<Dock>, width: f64, height: f64, mode_width: f64,
 /// SetWindowPos last — and the shell raises the taskbar to the front of that
 /// band. Palette's always-on-top is applied once at window creation and never
 /// re-asserted, so the first app switch left the taskbar sitting ON TOP of a
-/// widget parked at the flush-with-the-screen bottom line, clipping its bottom
+/// widget parked flush with the true screen bottom, clipping its bottom
 /// edge (reported live 2026-07-22).
 ///
 /// Re-asserting is LEVEL-triggered, and that IS the design (see the cadence
