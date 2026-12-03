@@ -8,9 +8,12 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+## [1.0.16] - 2026-12-02
+
 ### Changed
 
 - The pill no longer shows the song's time. The accent line along its bottom already shows how far in you are, so the title and artist get that room instead and get cut off less. The card and expanded sizes still show the time.
+- Dropping the widget near a screen edge no longer snaps it to the edge. It stays exactly where you let go. The only correction left is when part of it hangs off the monitor: then it slides back until it sits flush against that edge.
 
 ### Fixed
 
