@@ -4,6 +4,7 @@ pub mod align;
 mod audio;
 mod credits;
 mod dock;
+mod echora;
 mod focus;
 mod history;
 mod karaoke;

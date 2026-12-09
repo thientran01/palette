@@ -32,6 +32,9 @@ fn cache_is_preview(path: &Path) -> bool {
 }
 
 pub fn cache_recipe<'a>(path: &Path, baseline: &'a str) -> &'a str {
+    if crate::echora::is_cache(path) {
+        return crate::echora::RECIPE;
+    }
     let dir = path.parent().and_then(Path::file_name);
     if cache_is_preview(path) {
         return RECIPE;

@@ -482,7 +482,9 @@ fn lock_misses() -> std::sync::MutexGuard<'static, HashSet<(String, u64)>> {
 
 fn karaoke_dir(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|d| {
-        d.join(if crate::vocal_preview::enabled() {
+        d.join(if crate::echora::enabled() {
+            crate::echora::CACHE_DIR
+        } else if crate::vocal_preview::enabled() {
             crate::vocal_preview::CACHE_DIR
         } else {
             KARAOKE_DIR
@@ -519,6 +521,25 @@ fn load_cached(dir: &Path, key: &str, synced: Option<&str>, preview_enabled: boo
         .is_some_and(|root| crate::sync_library::flags(root, key).0)
     {
         return Vec::new();
+    }
+    if crate::echora::enabled() {
+        // The Echora trial: its own sync when it has one, else MMS's.
+        if let Some(parent) = dir.parent() {
+            let echora = read_file_preserving(
+                &parent
+                    .join(crate::echora::CACHE_DIR)
+                    .join(format!("{key}.json")),
+                synced,
+            );
+            if !echora.is_empty() {
+                sync_state(key, "saved", "Echora timing.");
+                return echora;
+            }
+            return read_file_preserving(
+                &parent.join(KARAOKE_DIR).join(format!("{key}.json")),
+                synced,
+            );
+        }
     }
     if preview_enabled {
         if let Some(parent) = dir.parent() {
@@ -572,6 +593,9 @@ pub(crate) fn read_saved(path: &Path, synced: Option<&str>) -> Option<SavedFile>
 
 /// Saved under the current recipe and detail: nothing left to relearn.
 fn settled(path: &Path, file: &StoreFile) -> bool {
+    if crate::echora::is_cache(path) {
+        return file.recipe == crate::echora::RECIPE;
+    }
     !missing_lines(&file.unheard)
         && file.recipe == crate::vocal_preview::cache_recipe(path, recipe())
         && (crate::acoustic::assets().is_none()
@@ -2030,6 +2054,10 @@ fn commit_recording(
     // A partial listen only fills lines a sync is missing (or starts one),
     // and only the acoustic aligner can leave the lines it didn't hold.
     let partial = !whole_listen(&rec, &map);
+    if crate::echora::enabled() {
+        commit_echora(rec, &synced, &lines, &map, partial, karaoke_dir, publish);
+        return;
+    }
     if partial
         && (acoustic::assets().is_none() || !wants_partial(root, karaoke_dir, &rec.key, &synced))
     {
@@ -2249,6 +2277,81 @@ fn commit_recording(
         album: rec.album,
         duration_ms: rec.duration_ms,
         words: fixes::apply(root, &rec.key, Some(&synced), words),
+    });
+}
+
+/// The Echora trial's half of `commit_recording` (echora.rs): whole
+/// listens only, one listen per sync, no merging, no takes.
+fn commit_echora(
+    rec: Rec,
+    synced: &str,
+    lines: &[align::TimedLine],
+    map: &TimeMap,
+    partial: bool,
+    karaoke_dir: &Path,
+    publish: impl FnOnce(KaraokeReady),
+) {
+    if partial {
+        finish_sync_state(
+            &rec.key,
+            "waiting",
+            "Echora learns a song from a whole listen.",
+        );
+        return;
+    }
+    let root = karaoke_dir.parent().unwrap_or(karaoke_dir);
+    let pcm: Vec<i16> = rec
+        .samples
+        .iter()
+        .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
+        .collect();
+    let started = Instant::now();
+    let words = match crate::echora::align(&pcm, lines, map, &root.join("echora-work")) {
+        Ok(words) => words,
+        Err(e) => {
+            sync_state(
+                &rec.key,
+                "failed",
+                "Echora couldn’t align this listen. Existing timing is preserved.",
+            );
+            log::warn!("karaoke: echora alignment failed for {} ({e})", rec.title);
+            return;
+        }
+    };
+    log::info!(
+        "karaoke: echora aligned {} words for {} in {:.2}s",
+        words.len(),
+        rec.title,
+        started.elapsed().as_secs_f64()
+    );
+    if line_coverage(lines, &words) < MIN_LINE_COVERAGE {
+        sync_state(
+            &rec.key,
+            "failed",
+            "Echora matched too few lines. Existing timing is preserved.",
+        );
+        return;
+    }
+    let _library_guard = crate::sync_library::lock();
+    if let Err(e) = write_listens(karaoke_dir, &rec.key, synced, &words, 1, &[])
+        .map_err(|e| e.to_string())
+        .and_then(|()| crate::sync_library::complete_locked(root, &rec.key))
+    {
+        sync_state(
+            &rec.key,
+            "failed",
+            "Timing was aligned but couldn’t be saved on this device.",
+        );
+        log::warn!("karaoke: echora persist failed ({e})");
+        return;
+    }
+    sync_state(&rec.key, "saved", "Echora timing saved.");
+    publish(KaraokeReady {
+        artist: rec.artist,
+        title: rec.title,
+        album: rec.album,
+        duration_ms: rec.duration_ms,
+        words: fixes::apply(root, &rec.key, Some(synced), words),
     });
 }
 
