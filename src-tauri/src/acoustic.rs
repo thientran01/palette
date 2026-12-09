@@ -1402,7 +1402,6 @@ impl AcousticAligner {
                     points,
                     support,
                     reheard,
-                    voice: None,
                     fixed: None,
                 });
             }

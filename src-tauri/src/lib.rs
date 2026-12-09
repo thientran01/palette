@@ -25,7 +25,6 @@ mod sync_library;
 pub mod takes;
 mod upnext;
 mod vocal_preview;
-pub mod voice;
 
 use media::ArtCache;
 use serde::Serialize;

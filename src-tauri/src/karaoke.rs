@@ -193,8 +193,9 @@ const COLLAPSE_MIN_LINES: usize = 8;
 const STORE_V: u32 = 5;
 /// What a v5 file carries beyond its words: 1 per-letter spelling points,
 /// 2 digits spelled as said, 3 the review's support per word (the Lyric
-/// syncs panel's estimate), 4 that plus the singer's voice on held notes
-/// (voice.rs), 5 that plus a second listen on every doubted line (no pass
+/// syncs panel's estimate), 4 that plus the second ear on doubted lines
+/// (and, until it was dropped on 2026-12-09, the singer's pitch on held
+/// notes, which nothing displayed after 2026-11-10), 5 that plus a second listen on every doubted line (no pass
 /// cap, 2026-11-10), 6 that plus windows moved for a song whose stamps run
 /// late (`acoustic::late_stamps`), 7 that plus doubted or jammed lines
 /// looked for again between their sure neighbours (`acoustic`'s relook).
@@ -653,8 +654,7 @@ fn listen_offset(saved: &[Word], new: &[Word]) -> Option<(i64, usize)> {
     Some((*diffs.select_nth_unstable(mid).1, n))
 }
 
-/// `words` moved by `by` ms. A voice track counts from its word's onset,
-/// so it moves with it.
+/// `words` moved by `by` ms.
 fn shifted(words: &[Word], by: i64) -> Vec<Word> {
     words
         .iter()
@@ -823,8 +823,8 @@ fn fold_listen(
 }
 
 /// The saved sync a new listen of the same lyrics merges into: decoded under
-/// the same recipe, with the review's support (and the voice, when the
-/// second ear is installed), and not deleted in the library.
+/// the same recipe, with the review's support (and the second ear's
+/// re-listen, when it is installed), and not deleted in the library.
 fn mergeable(root: &Path, path: &Path, key: &str, synced: &str) -> Option<StoreFile> {
     let file = read_store(path, Some(synced), false)?;
     let detail = if acoustic::second_ear_installed() {
@@ -1014,8 +1014,8 @@ fn superseded(stored: &str, expected: &str) -> bool {
     expected == acoustic::RECIPE && acoustic::EARLIER_RECIPES.contains(&stored)
 }
 
-/// The detail this install writes: the voice pass needs the second ear, so
-/// a song saved without it says 3 and relearns once the separator arrives.
+/// The detail this install writes: a song saved without the second ear
+/// says 3 and relearns once the separator arrives.
 fn detail_v() -> u32 {
     if acoustic::second_ear_installed() {
         RELOOK_DETAIL_V

@@ -186,6 +186,14 @@ everything, was also mocked (`*-rise-vs-glide.mp4`).
 
 ## The voice (`src-tauri/src/voice.rs`, `src/lib/voiceMotion.ts`)
 
+> **Removed 2026-12-09.** The pitch sway this section describes left the
+> frontend on 2026-11-10, but the worker kept measuring every held note.
+> On Thien's PC that was a median 29 s per sync (766 syncs from 2026-11-17
+> to 2026-12-09, a quarter of each sync job, 5.4 hours in all) for data
+> nothing read. `voice.rs` and the `voice` field on a saved word are gone;
+> an older save that still carries tracks loads as before and loses them
+> the next time it is written. The rest of this section is history.
+
 Held words also carry a voice track, made by the karaoke worker right
 after the alignment and the second ear:
 

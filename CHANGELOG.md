@@ -8,6 +8,10 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Changed
+
+- Learning a song's word timing finishes about a quarter sooner. After each sync Palette still measured the singer's pitch on held notes (a median of 29 seconds a song), which nothing has shown since held notes stopped swaying in 1.0.14. That step is gone, and saved timing files are smaller.
+
 ## [1.0.16] - 2026-12-02
 
 ### Changed
