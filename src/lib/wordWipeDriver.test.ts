@@ -214,10 +214,9 @@ it("writes no sheen, halo or wipe: only the letters' fill", () => {
   stop();
 });
 
-it("never moves a letter, even on a held note with a voice track", () => {
+it("never moves a letter, even on a held note", () => {
   const n = 140;
-  const c = Array.from({ length: n }, (_, k) => Math.round(-600 + 70 * Math.sin(2 * Math.PI * 5.5 * k / 100)));
-  const held = { t: 1000, end: 1000 + n * 10, text: "오", voice: { c, l: new Array(n).fill(80) } };
+  const held = { t: 1000, end: 1000 + n * 10, text: "오" };
   const h = harness(1000); const r = rowOf(0, [held]);
   const stop = driveWordRows([r], 0, 0, h.clock, h.frames);
   for (let t = 1500; t < 2100; t += 50) h.frame(t);

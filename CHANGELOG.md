@@ -8,6 +8,22 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Changed
+
+- Learning a song's word timing finishes about a quarter sooner. After each sync Palette still measured the singer's pitch on held notes (a median of 29 seconds a song), which nothing has shown since held notes stopped swaying in 1.0.14. That step is gone, and saved timing files are smaller.
+
+### Fixed
+
+- Your settings can no longer be wiped by one failed read. If another program (an antivirus scan, a backup) held settings.json at the moment Palette first read it, Palette took the file for empty, and the next setting you changed saved over it: hotkeys, the Last.fm key and the Genius token would all have been lost. Palette now tries the read again, and holds a change in memory until it can.
+- A LRCLIB outage no longer leaves songs without lyrics until you restart. When the lyrics service answered with a server error or a "slow down", Palette remembered the song as having no lyrics for the rest of the session. It now treats that as being offline and asks again the next time the song plays.
+- Right-clicking the progress bar no longer seeks. It opened the menu and jumped the song to where you clicked.
+- Shift+click on a song in Search adds it to the queue, the way Shift+Enter does. It used to play it.
+- Disconnecting Spotify sticks even if Palette was renewing its sign-in at that moment. The renewal used to bring the connection back.
+- Looking up lyrics no longer fails on a title with certain letters (such as İ) before "feat.".
+- Clearing history sticks even when another program holds the history file.
+- Songs longer than four minutes no longer make the audio capture pause to copy its recording partway through.
+- Screen readers read the lyrics "Now" button's label correctly.
+
 ## [1.0.16] - 2026-12-02
 
 ### Changed

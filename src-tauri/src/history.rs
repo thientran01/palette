@@ -640,7 +640,20 @@ pub async fn clear_history(app: AppHandle) -> bool {
     let Some(dir) = dir else {
         return false;
     };
-    let _ = std::fs::remove_file(log_path(&dir));
+    let log = log_path(&dir);
+    match std::fs::remove_file(&log) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // Another program holds the file. Left alone, the cleared history
+        // came back on the next launch; emptying it in place needs no
+        // delete access.
+        Err(e) => {
+            log::warn!("history: log not deleted ({e}); emptying it instead");
+            if let Err(e2) = std::fs::File::create(&log) {
+                log::warn!("history: log not emptied either: {e2}");
+            }
+        }
+    }
     if let Some(td) = thumbs_dir(&app) {
         let _ = std::fs::remove_dir_all(&td);
     }
