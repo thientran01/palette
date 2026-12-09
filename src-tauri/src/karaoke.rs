@@ -1435,11 +1435,14 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
         phase: 0,
         acc: 0.0,
         n: 0,
-        samples: Vec::with_capacity(TARGET_HZ as usize * 240),
+        samples: Vec::with_capacity(TARGET_HZ as usize * reserve_secs(np.duration_ms)),
         // Reserved like `samples`, so the capture thread never stops to
         // move tens of megabytes mid-song.
-        stereo: (crate::vocal_preview::enabled() || acoustic::second_ear_installed())
-            .then(|| Vec::with_capacity(crate::loopback::SAMPLE_RATE as usize * 2 * 240)),
+        stereo: (crate::vocal_preview::enabled() || acoustic::second_ear_installed()).then(|| {
+            Vec::with_capacity(
+                crate::loopback::SAMPLE_RATE as usize * 2 * reserve_secs(np.duration_ms),
+            )
+        }),
         peak: 0.0,
         started: None,
         received: 0,
@@ -1497,6 +1500,14 @@ pub fn on_capture_stop(app: &AppHandle) {
     if let Some(rec) = lock_rec().take() {
         try_commit(app, rec);
     }
+}
+
+/// Seconds of audio a recording of a song this long reserves up front: the
+/// whole song and a little over, up to the recorder's limit. A flat four
+/// minutes made every longer song outgrow its stereo buffer mid-song, and
+/// the capture thread stopped to copy about 46 MB.
+fn reserve_secs(duration_ms: i64) -> usize {
+    ((duration_ms.max(0) / 1000) as usize + 10).min(MAX_SAMPLES / TARGET_HZ as usize)
 }
 
 /// Feed one capture block of mono frames, plus the same block as
@@ -3087,6 +3098,15 @@ mod tests {
         // A line already sure stays, however sure the new listen is.
         let surer = vec![checked(1_000, 1_300, 0.99)];
         assert_eq!(merge_listens(&saved, &surer), (saved.clone(), 0));
+    }
+
+    #[test]
+    fn a_recording_reserves_the_whole_song_up_to_the_limit() {
+        assert_eq!(reserve_secs(200_000), 210);
+        assert_eq!(reserve_secs(330_000), 340);
+        // Never past the recorder's own eight-minute cut.
+        assert_eq!(reserve_secs(3_600_000), 480);
+        assert_eq!(reserve_secs(-5), 10);
     }
 
     #[test]

@@ -28,6 +28,24 @@ jobs:
           node-version: 22
           cache: npm
 
+      # The updater reads the version from latest.json, which is built from
+      # tauri.conf.json: a tag that says one version over files that say
+      # another publishes a release installed copies can't update to (or
+      # keep re-offering). Stop before anything is built or signed.
+      - name: Tag matches the version files
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          # tr: a Windows checkout can hand these files over with CRLF.
+          conf=$(node -p "require('./src-tauri/tauri.conf.json').version" | tr -d '\r')
+          pkg=$(node -p "require('./package.json').version" | tr -d '\r')
+          cargo=$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\(.*\)".*/\1/p' src-tauri/Cargo.toml | head -n 1 | tr -d '\r')
+          echo "tag $tag, tauri.conf.json $conf, package.json $pkg, Cargo.toml $cargo"
+          if [ "$tag" != "$conf" ] || [ "$tag" != "$pkg" ] || [ "$tag" != "$cargo" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the version files"
+            exit 1
+          fi
+
       # Same pinned Rust as CI: version, components and target come from
       # rust-toolchain.toml (rustup >= 1.28 installs it when given no name).
       - name: Install Rust (pinned in rust-toolchain.toml)

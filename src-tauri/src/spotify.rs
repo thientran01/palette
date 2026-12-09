@@ -59,7 +59,11 @@ const REDIRECT_PORT: u16 = 43117;
 /// re-add it without re-verifying the replacement endpoints answer.
 pub(crate) const SCOPES: &str = "user-read-playback-state user-modify-playback-state \
 playlist-read-private playlist-read-collaborative user-library-read user-read-recently-played";
-const UA: &str = "Palette/0.1 (https://github.com/thientran01/palette)";
+const UA: &str = concat!(
+    "Palette/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/thientran01/palette)"
+);
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the loopback listener waits for the browser consent round-trip.
 const AUTH_DEADLINE: Duration = Duration::from_secs(300);
@@ -746,6 +750,25 @@ fn exchange_code(code: &str, redirect: &str, verifier: &str) -> Result<Tokens, S
     Ok(tokens)
 }
 
+/// What to do with a refresh's answer, given the session as it is now.
+#[derive(Debug, PartialEq)]
+enum Refreshed {
+    /// Still the session that asked: store the fresh tokens.
+    Store,
+    /// Disconnected while the request was out.
+    Gone,
+    /// A new consent replaced the session; its access token.
+    Replaced(String),
+}
+
+fn after_refresh(current: Option<&Tokens>, asked_with: &str) -> Refreshed {
+    match current {
+        None => Refreshed::Gone,
+        Some(t) if t.refresh_token == asked_with => Refreshed::Store,
+        Some(t) => Refreshed::Replaced(t.access_token.clone()),
+    }
+}
+
 /// A valid bearer token, refreshing on demand. Refreshes are single-flighted
 /// through `refresh_gate`; the state lock is never held across HTTP. On a
 /// refresh that CAN'T run (offline, 5xx) the old token is returned — callers
@@ -798,7 +821,7 @@ fn ensure_access(app: &AppHandle) -> Result<String, &'static str> {
     ]) {
         Ok(mut fresh) => {
             if fresh.refresh_token.is_empty() {
-                fresh.refresh_token = refresh_token;
+                fresh.refresh_token = refresh_token.clone();
             }
             if fresh.scope.is_empty() {
                 // A refresh can't widen a grant — carry the old truth.
@@ -807,8 +830,19 @@ fn ensure_access(app: &AppHandle) -> Result<String, &'static str> {
             let access = fresh.access_token.clone();
             let staged = {
                 let mut inner = lock(&auth);
-                inner.tokens = Some(fresh);
-                stage_token_write(&inner)
+                // The state lock isn't held across the request, so the
+                // session may have changed under it. A disconnect must stay
+                // a disconnect: storing `fresh` here brought the session
+                // (and spotify_tokens.json) back. A new consent keeps its
+                // own tokens.
+                match after_refresh(inner.tokens.as_ref(), &refresh_token) {
+                    Refreshed::Store => {
+                        inner.tokens = Some(fresh);
+                        stage_token_write(&inner)
+                    }
+                    Refreshed::Gone => return Err("disconnected"),
+                    Refreshed::Replaced(current) => return Ok(current),
+                }
             };
             commit_token_write(staged);
             Ok(access)
@@ -1764,8 +1798,32 @@ pub async fn spotify_search(app: AppHandle, query: String, limit: Option<u32>) -
 
 #[cfg(test)]
 mod tests {
-    use super::{large_image, read_matches, small_image, QueueTrack};
+    use super::{
+        after_refresh, large_image, read_matches, small_image, QueueTrack, Refreshed, Tokens,
+    };
     use serde_json::json;
+
+    #[test]
+    fn a_refresh_never_brings_back_a_session_that_ended_meanwhile() {
+        let session = |refresh: &str, access: &str| Tokens {
+            v: 1,
+            access_token: access.into(),
+            refresh_token: refresh.into(),
+            expires_at_ms: 0,
+            scope: String::new(),
+        };
+        assert_eq!(
+            after_refresh(Some(&session("r1", "a1")), "r1"),
+            Refreshed::Store
+        );
+        // Disconnected while the request was out.
+        assert_eq!(after_refresh(None, "r1"), Refreshed::Gone);
+        // Connected again meanwhile: the new consent's tokens stand.
+        assert_eq!(
+            after_refresh(Some(&session("r2", "a2")), "r1"),
+            Refreshed::Replaced("a2".into())
+        );
+    }
 
     fn track(title: &str, album: &str) -> QueueTrack {
         QueueTrack {

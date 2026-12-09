@@ -41,7 +41,11 @@ use crate::settings::{self, json_capped, JSON_CAP};
 use crate::spotify::urlenc;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
-const UA: &str = "Palette/0.1 (https://github.com/thientran01/palette)";
+const UA: &str = concat!(
+    "Palette/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/thientran01/palette)"
+);
 const API: &str = "https://api.genius.com";
 pub const TOKEN_KEY: &str = "genius_token";
 

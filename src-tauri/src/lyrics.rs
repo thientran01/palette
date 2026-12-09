@@ -23,7 +23,11 @@ use std::time::Duration;
 
 use crate::settings::{json_capped, JSON_CAP};
 
-const UA: &str = "Palette/0.1.0 (https://github.com/thientran01/palette)";
+const UA: &str = concat!(
+    "Palette/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/thientran01/palette)"
+);
 // LRCLIB normally answers in <1s but degrades to 7-9s first-byte under load
 // (measured 2026-07-07) — a 5s timeout lost every race on a cold cache. The
 // fetch runs off the main thread and the UI shows the big-art fallback while
@@ -199,7 +203,15 @@ fn norm_title(title: &str) -> String {
             s.truncate(i);
         }
     }
-    if let Some(i) = s.to_lowercase().find("feat.") {
+    // Searched in `s` itself, ASCII case only: an index into the lowercased
+    // copy isn't an index into `s` when an earlier letter changes length
+    // (İ lowercases to two characters), and truncate panics off a
+    // character boundary.
+    let feat = s
+        .as_bytes()
+        .windows(5)
+        .position(|w| w.eq_ignore_ascii_case(b"feat."));
+    if let Some(i) = feat {
         if i > 0 {
             s.truncate(i);
         }
@@ -212,6 +224,13 @@ fn classify(
 ) -> Result<Option<ureq::Response>, Offline> {
     match result {
         Ok(resp) => Ok(Some(resp)),
+        // LRCLIB is struggling or throttling, not answering "no such
+        // song": a served miss is remembered for the session, and an outage
+        // remembered that way left every song played during it without
+        // lyrics until a restart.
+        Err(ureq::Error::Status(code, _)) if code == 408 || code == 429 || code >= 500 => {
+            Err(Offline)
+        }
         Err(ureq::Error::Status(_, _)) => Ok(None), // served error (404 etc) — try fallbacks
         Err(_) => Err(Offline),
     }
@@ -767,6 +786,29 @@ mod tests {
     fn norm_title_strips_trailing_parenthetical_only() {
         assert_eq!(norm_title("Dive (feat. someone)"), "Dive");
         assert_eq!(norm_title("(G)I-DLE song"), "(G)I-DLE song");
+    }
+
+    #[test]
+    fn norm_title_cuts_feat_after_letters_that_lowercase_longer() {
+        // İ is two bytes and lowercases to three: an index found in the
+        // lowercased copy landed inside "ı" here and truncate panicked.
+        assert_eq!(norm_title("İİİ ı FEAT. someone"), "İİİ ı");
+        assert_eq!(norm_title("Song Feat. someone"), "Song");
+        assert_eq!(
+            norm_title("feat. is the whole title"),
+            "feat. is the whole title"
+        );
+    }
+
+    #[test]
+    fn a_struggling_server_is_not_a_miss() {
+        let status = |code| ureq::Error::Status(code, ureq::Response::new(code, "", "").unwrap());
+        for code in [408, 429, 500, 502, 503] {
+            assert!(classify(Err(status(code))).is_err(), "{code}");
+        }
+        for code in [400, 404] {
+            assert!(matches!(classify(Err(status(code))), Ok(None)), "{code}");
+        }
     }
 
     /// Live-network check against the track that motivated the script

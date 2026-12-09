@@ -23,7 +23,11 @@ use crate::spotify::urlenc;
 /// Per request. Discovery stacks a handful of these, so a stalled Last.fm
 /// must fail in seconds, not the 15s it used to take per call.
 const TIMEOUT: Duration = Duration::from_secs(6);
-const UA: &str = "Palette/0.1 (https://github.com/thientran01/palette)";
+const UA: &str = concat!(
+    "Palette/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/thientran01/palette)"
+);
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SimilarTrack {

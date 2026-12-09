@@ -1637,7 +1637,9 @@ export default function Search() {
                       if (prev && Math.abs(prev.x - e.clientX) + Math.abs(prev.y - e.clientY) < 3) return;
                       if (prev) setSelected(i);
                     }}
-                    onClick={() => void playRow(row)}
+                    // Shift queues, as Shift+Enter does and as a click on a
+                    // Library or History row already did.
+                    onClick={(e) => void (e.shiftKey ? queueRow(row) : playRow(row))}
                     // Selection snaps, as in renderItem: no trailing fade
                     // behind the arrow keys.
                     className={`relative flex h-[52px] cursor-pointer select-none items-center gap-3 rounded-md px-3.5 ${
