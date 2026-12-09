@@ -160,6 +160,25 @@ fn write_wav(path: &Path, pcm: &[i16]) -> std::io::Result<()> {
     std::fs::write(path, out)
 }
 
+/// The song's language for Echora's spelling rules. With "auto" its
+/// language guess called a Korean song English (Cherry 100%, 2026-12-09),
+/// so Hangul or kana anywhere picks Korean or Japanese; Echora still
+/// spells each English line as English.
+fn lang(lines: &[TimedLine]) -> &'static str {
+    let has = |range: std::ops::RangeInclusive<u32>| {
+        lines
+            .iter()
+            .any(|l| l.text.chars().any(|c| range.contains(&u32::from(c))))
+    };
+    if has(0x3040..=0x30FF) {
+        "ja"
+    } else if has(0xAC00..=0xD7A3) {
+        "ko"
+    } else {
+        "auto"
+    }
+}
+
 /// Align a whole listen. `work` is a scratch folder (overwritten).
 pub fn align(pcm: &[i16], lines: &[TimedLine], map: &TimeMap, work: &Path) -> Result<Vec<Word>> {
     std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
@@ -182,7 +201,7 @@ pub fn align(pcm: &[i16], lines: &[TimedLine], map: &TimeMap, work: &Path) -> Re
         "--label_rules",
         "v3-sung",
         "--lang",
-        "auto",
+        lang(lines),
         "--detect_language",
         "en,ko,ja,es,de,fr",
         "--head_correct",
@@ -376,6 +395,20 @@ mod tests {
         })];
         let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
         assert_eq!(w.iter().map(|w| w.t).collect::<Vec<_>>(), vec![10, 30, 40]);
+    }
+
+    #[test]
+    fn hangul_or_kana_picks_the_song_language() {
+        let line = |text: &str| TimedLine {
+            t: 0,
+            text: text.into(),
+        };
+        assert_eq!(
+            lang(&[line("Boom, cherry talk"), line("알고 싶어 다")]),
+            "ko"
+        );
+        assert_eq!(lang(&[line("あぶく"), line("hello")]), "ja");
+        assert_eq!(lang(&[line("Hello darkness")]), "auto");
     }
 
     #[test]
