@@ -1128,7 +1128,14 @@ pub(crate) fn saved_source(root: &Path, key: &str) -> Option<String> {
         #[serde(default)]
         words: Vec<serde::de::IgnoredAny>,
     }
-    let path = root.join(KARAOKE_DIR).join(format!("{key}.json"));
+    // The Echora trial's syncs pin their lyrics too while it's on.
+    let echora = crate::echora::enabled()
+        .then(|| {
+            root.join(crate::echora::CACHE_DIR)
+                .join(format!("{key}.json"))
+        })
+        .filter(|p| p.is_file());
+    let path = echora.unwrap_or_else(|| root.join(KARAOKE_DIR).join(format!("{key}.json")));
     if !path.is_file() {
         return None;
     }
@@ -1427,11 +1434,14 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
     );
     if late {
         let root = dir.parent().unwrap_or(&dir);
-        let worth = synced.as_deref().is_some_and(|synced| {
-            let lines = align::parse_lrc(synced);
-            judgeable_lines(&lines, origin_ms, np.duration_ms, np.duration_ms) >= COLLAPSE_MIN_LINES
-                && wants_partial(root, &dir, &key, synced)
-        });
+        // The Echora trial learns only from whole listens.
+        let worth = !crate::echora::enabled()
+            && synced.as_deref().is_some_and(|synced| {
+                let lines = align::parse_lrc(synced);
+                judgeable_lines(&lines, origin_ms, np.duration_ms, np.duration_ms)
+                    >= COLLAPSE_MIN_LINES
+                    && wants_partial(root, &dir, &key, synced)
+            });
         if !worth {
             *declined() = Some(key);
             return;
@@ -1462,8 +1472,10 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
         samples: Vec::with_capacity(TARGET_HZ as usize * 240),
         // Reserved like `samples`, so the capture thread never stops to
         // move tens of megabytes mid-song.
-        stereo: (crate::vocal_preview::enabled() || acoustic::second_ear_installed())
-            .then(|| Vec::with_capacity(crate::loopback::SAMPLE_RATE as usize * 2 * 240)),
+        // The Echora trial reads the mono recording only.
+        stereo: (crate::vocal_preview::enabled()
+            || (acoustic::second_ear_installed() && !crate::echora::enabled()))
+        .then(|| Vec::with_capacity(crate::loopback::SAMPLE_RATE as usize * 2 * 240)),
         peak: 0.0,
         started: None,
         received: 0,
@@ -2332,7 +2344,27 @@ fn commit_echora(
         );
         return;
     }
+    if collapsed(&words) {
+        sync_state(
+            &rec.key,
+            "failed",
+            "This listen didn’t pick up the vocals. Word sync was not saved; play it again to retry.",
+        );
+        log::warn!(
+            "karaoke: echora found no vocals in {} — not saved",
+            rec.title
+        );
+        return;
+    }
     let _library_guard = crate::sync_library::lock();
+    if !crate::sync_library::current_locked(root, &rec.key, rec.library_revision) {
+        sync_state(
+            &rec.key,
+            "waiting",
+            "Saved timing was changed while this listen was processing. Replay to learn again.",
+        );
+        return;
+    }
     if let Err(e) = write_listens(karaoke_dir, &rec.key, synced, &words, 1, &[])
         .map_err(|e| e.to_string())
         .and_then(|()| crate::sync_library::complete_locked(root, &rec.key))

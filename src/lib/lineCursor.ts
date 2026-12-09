@@ -62,11 +62,13 @@ export function lineCursor(words: readonly LyricWord[], widths: readonly number[
     total += Math.max(0, widths[i] ?? 0);
   }
   // In-order words only: an onset earlier than the last owned word's means
-  // another voice, which keeps its own fill.
+  // another voice, which keeps its own fill. So do words the aligner timed
+  // as backing over the lead (Echora trial), which would otherwise push the
+  // next lead word out of order.
   const owns = words.map(() => false);
   let lastT = -Infinity;
   words.forEach((w, i) => {
-    if (w.timing === "phrase" || w.t < lastT) return;
+    if (w.timing === "phrase" || w.backing || w.t < lastT) return;
     owns[i] = true;
     lastT = w.t;
   });

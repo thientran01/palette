@@ -46,6 +46,10 @@ pub struct Word {
     /// make surer kept the mix's decode and its doubt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reheard: bool,
+    /// Echora trial only (echora.rs): sung on Echora's backing stream over
+    /// the lead, so the row's cursor leaves it to its own timing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backing: bool,
     /// Held notes only: the singer's pitch and loudness (voice.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::voice::VoiceTrack>,

@@ -73,3 +73,14 @@ describe("other voices keep their own fill", () => {
     expect(c.at(6000)).toBe(30);
   });
 });
+
+describe("backing words timed over the lead (Echora trial)", () => {
+  it("keep their own timing and leave the next lead word on the cursor", () => {
+    // "go (oh yeah) now": the backing "yeah" starts after the lead's "now".
+    const words = [w(1000, 1300, "go "), w(1200, 1500, "(oh ", { backing: true }),
+      w(1800, 2100, "yeah) ", { backing: true }), w(1600, 1900, "now")];
+    const c = lineCursor(words, [20, 30, 40, 30]);
+    expect(c.owns).toEqual([true, false, false, true]);
+    expect(c.at(1600)).toBeCloseTo(c.offsets[3], 6);
+  });
+});
