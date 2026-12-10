@@ -7,6 +7,8 @@
  * machinery. Two type scales: "base" (the 380px expanded view) and "focus"
  * (the fullscreen takeover) — same grammar, bigger clothes.
  */
+import { alignToWindow } from "./lib/fieldAlign";
+import { FieldCopies } from "./Soundfield";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   BREAK_DOTS,
@@ -952,6 +954,12 @@ export function LyricsPanel({
   }, [wordLead.nudges, wordLead.leadMs]);
   const viewportRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // Focus mode's soundfield shows through the opaque plane: tell it where
+  // the plane sits (lib/fieldAlign.ts).
+  useEffect(() => {
+    if (scale !== "focus" || !viewportRef.current) return;
+    return alignToWindow(viewportRef.current);
+  }, [scale]);
   const fix = useSyncExternalStore(subscribeRetime, getRetime, getRetime);
   const retimeRow = useRetimeRow(lines, leadMs, fix);
   useWordWipe(listRef, lines, idx, leadMs + wordLead.leadMs, karaoke, retimeRow);
@@ -1250,6 +1258,8 @@ export function LyricsPanel({
       className="text-plane relative min-h-0 flex-1 overflow-hidden"
       aria-label="Lyrics"
     >
+      {/* Focus mode's soundfield, under the lines (Soundfield.tsx). */}
+      {scale === "focus" && <FieldCopies />}
       <div
         ref={listRef}
         onClick={(e) => {
@@ -1330,15 +1340,21 @@ export function LyricsPanel({
        * or any filter) makes Chromium draw the lines grayscale, and on
        * Windows that is the soft, slightly blurry text Thien noticed
        * (2026-11-08). Text under an overlay keeps ClearType. The lyrics
-       * always sit on bg-surface, so this looks the same as the old mask. */}
+       * always sit on bg-surface, so this looks the same as the old mask.
+       * Over Focus mode's soundfield they paint the field instead
+       * (index.css, :root[data-soundfield]). */}
       <div
         aria-hidden
-        className={`pointer-events-none absolute inset-x-0 top-0 bg-linear-to-b from-surface to-surface/0 ${SCALE[scale].fade}`}
-      />
+        className={`lyric-edge-top pointer-events-none absolute inset-x-0 top-0 bg-linear-to-b from-surface to-surface/0 ${SCALE[scale].fade}`}
+      >
+        {scale === "focus" && <FieldCopies />}
+      </div>
       <div
         aria-hidden
-        className={`pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-surface to-surface/0 ${SCALE[scale].fade}`}
-      />
+        className={`lyric-edge-bottom pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-surface to-surface/0 ${SCALE[scale].fade}`}
+      >
+        {scale === "focus" && <FieldCopies />}
+      </div>
       {/* Word-lead caption: the one piece of feedback the nudge hotkeys
        * give. Same chip grammar AND the same per-scale top seat as the
        * return-to-now button (the focus room's ladder starts far lower).

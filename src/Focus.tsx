@@ -74,6 +74,7 @@ import {
 } from "./Queue";
 import { ProgressBar, Transport } from "./Transport";
 import { SeparatorDot, Waveform } from "./Waveform";
+import { Soundfield } from "./Soundfield";
 import { Marquee, MarqueeGroup } from "./Marquee";
 import { IN_TAURI, type NowPlaying, type SpotifyDevice } from "./types";
 
@@ -542,8 +543,13 @@ export default function Focus() {
     <div
       key={phase}
       onContextMenu={onContextMenu}
-      className="group/focus room-in relative flex h-screen w-screen flex-col overflow-hidden bg-surface text-fg [--art:min(560px,46vh,100vh_-_660px,40vw_-_390px)] [--stack-top:calc(50vh_-_var(--art)/2_-_73px)] [--horizon-mb:calc((93vh_-_212px_-_var(--stack-top)_-_var(--art))/2)]"
+      className="group/focus room-in relative isolate flex h-screen w-screen flex-col overflow-hidden bg-surface text-fg [--art:min(560px,46vh,100vh_-_660px,40vw_-_390px)] [--stack-top:calc(50vh_-_var(--art)/2_-_73px)] [--horizon-mb:calc((93vh_-_212px_-_var(--stack-top)_-_var(--art))/2)]"
     >
+      {/* The cover-colored soundfield behind everything (Soundfield.tsx).
+          It reads the same GSMTC cover as the accent. -z-10 inside this
+          isolate root paints it over the room's bg-surface (still the
+          fallback and the light theme's fill) and under every band. */}
+      <Soundfield artUrl={artUrl} />
       {/* Corner exit: hover-revealed + the has-[:focus-visible] keyboard
           reveal (the widget's contract). The contract-bracket verb, going
           home. */}
@@ -740,16 +746,19 @@ export default function Focus() {
               a setlist shouldn't) and independent of the lyric column's
               leftover width (full-column rows read as a sparse table —
               Thien, 2026-09-01). Void to the right is the room breathing,
-              same as lyrics fading out. Opaque bg-surface; opacity-only
+              same as lyrics fading out. Opacity-only
               crossfade (in 200 / out 140, visibility deferred), inert when
               hidden, always MOUNTED so scroll + the history feed survive
-              the toggle. */}
+              the toggle. No fill of its own since the soundfield
+              (2026-12-10): an opaque box read as a slab over the field, and
+              the lyrics it used to cover have unmounted by the time it's
+              fully in (the view swap's 120ms out / 40ms-delayed in). */}
           <div className="pointer-events-none absolute inset-0 z-20 flex items-stretch gap-[7%] px-[10%]">
             <div className="w-(--art) shrink-0" />
             <div
               data-focus-content
               inert={!queueOpen}
-              className={`pointer-events-auto mt-[11vh] flex h-[calc(var(--stack-top)_+_var(--art)_-_11vh)] min-w-0 max-w-[40rem] flex-1 flex-col bg-surface ${
+              className={`pointer-events-auto mt-[11vh] flex h-[calc(var(--stack-top)_+_var(--art)_-_11vh)] min-w-0 max-w-[40rem] flex-1 flex-col ${
                 queueOpen ? "view-on" : "view-off"
               }`}
             >

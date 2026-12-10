@@ -1,0 +1,242 @@
+/*
+ * Focus mode's cover-colored soundfield background (lib/soundfield.ts has
+ * the look and the reasoning). This component turns a cover into one still
+ * image and hangs it behind the room:
+ *
+ * - Painted once per cover on a canvas that never enters the page, then
+ *   handed over as an image. Not a live canvas behind the room: a canvas is
+ *   its own GPU layer, and every line of text over it would be split into a
+ *   transparent layer and lose ClearType (index.css .text-plane). As a plain
+ *   background it paints into the room's own opaque layer.
+ * - The lyric column sits on an opaque text plane (for ClearType) that
+ *   would hide the field, so it paints copies of it (<FieldCopies />,
+ *   placed by lib/fieldAlign.ts), and so do its edge fades.
+ * - Every copy, the room's own two included, reads the same CSS variables
+ *   on <html> (two image slots, each with an on/off and a stacking order;
+ *   index.css .sf-copy). A new cover fills the idle slot and turns it on;
+ *   all copies cross-fade in the same style pass, so the plane never shows
+ *   as a box mid-swap. The old slot is cleared after.
+ * - Nothing paints while the window is hidden (a warm focus window mounts
+ *   hidden; lib/windowShown.ts, since a hidden Tauri page can't tell). A
+ *   change behind a hidden window paints on the next show.
+ * - A resize, a theme flip or "True black" repaints in place, no fade.
+ * - The light theme gets no field: its ink is dark, and the field is dark.
+ */
+import { useEffect, useRef } from "react";
+import { extractSwatches, type Rgb, type Swatches } from "./lib/palette";
+import { fieldColors, focusLayout, paintField, seedOf } from "./lib/soundfield";
+import { isWindowShown, onWindowShown } from "./lib/windowShown";
+import { DUR } from "./lib/tokens";
+
+/** The cross-fade between two covers' fields (index.css .sf-copy runs it
+ * at --transition-duration-4; this is when the old slot may be cleared). */
+const FADE_MS = DUR[4];
+/** A first paint this soon after mount rides the room's own 200ms arrival
+ * instead of fading in on top of it. */
+const ARRIVAL_MS = 150;
+const MAX_DPR = 2;
+
+function readSurface(): Rgb {
+  const raw = getComputedStyle(document.documentElement).getPropertyValue("--surface").trim();
+  const p = raw.split(/\s+/).map(Number);
+  return p.length === 3 && p.every(Number.isFinite) ? [p[0], p[1], p[2]] : [20, 18, 16];
+}
+
+const isLight = ([r, g, b]: Rgb) => (r + g + b) / 3 > 128;
+
+/** Paint a field and return it as a decoded object URL (null on failure). */
+async function fieldImage(sw: Swatches, surface: Rgb, w: number, h: number): Promise<string | null> {
+  const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w * dpr));
+  c.height = Math.max(1, Math.round(h * dpr));
+  const ctx = c.getContext("2d", { alpha: false });
+  if (!ctx) return null;
+  paintField(ctx, focusLayout(w, h), fieldColors(sw, surface), surface, seedOf(sw), dpr);
+  // JPEG: the grain makes a PNG several MB and slow to encode, and WebP
+  // encodes no faster. toBlob encodes in the page's idle time, so it never
+  // holds up a frame; the field just lands a beat after the cover.
+  const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/jpeg", 0.9));
+  c.width = 0;
+  c.height = 0;
+  if (!blob) return null;
+  const url = URL.createObjectURL(blob);
+  // Decode before it's shown, so the swap never shows a blank frame.
+  const img = new Image();
+  img.src = url;
+  try {
+    await img.decode();
+  } catch {
+    URL.revokeObjectURL(url);
+    return null;
+  }
+  return url;
+}
+
+/** The two image slots, for a surface that must show the field through an
+ * opaque backing (the lyric plane and its edge fades). */
+export function FieldCopies() {
+  return (
+    <>
+      <div aria-hidden className="sf-copy" data-sf="0" />
+      <div aria-hidden className="sf-copy" data-sf="1" />
+    </>
+  );
+}
+
+export function Soundfield({ artUrl }: { artUrl: string | null }) {
+  const setArt = useRef<(url: string | null) => void>(() => {});
+  const wrap = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const urls: (string | null)[] = [null, null];
+    const mountedAt = performance.now();
+    let front = -1;
+    let swatches: Swatches | null = null;
+    let dirty = false;
+    let fadeTimer = 0;
+    let resizeTimer = 0;
+    let instantFrame = 0;
+    let job = 0;
+
+    const setImage = (i: number, url: string | null) => {
+      const old = urls[i];
+      urls[i] = url;
+      if (url) root.style.setProperty(`--sf${i}`, `url("${url}")`);
+      else root.style.removeProperty(`--sf${i}`);
+      if (old && old !== url) URL.revokeObjectURL(old);
+    };
+    const setOn = (i: number, on: boolean) => root.style.setProperty(`--sf${i}-on`, on ? "1" : "0");
+    /** Apply the next variable changes with no transition (index.css). */
+    const instant = () => {
+      root.setAttribute("data-sf-instant", "");
+      cancelAnimationFrame(instantFrame);
+      instantFrame = requestAnimationFrame(() => {
+        instantFrame = requestAnimationFrame(() => root.removeAttribute("data-sf-instant"));
+      });
+    };
+
+    const show = (url: string, swap: boolean) => {
+      window.clearTimeout(fadeTimer);
+      root.setAttribute("data-soundfield", "");
+      if (front >= 0 && !swap) {
+        // In place: same slot, new pixels.
+        setImage(front, url);
+        return;
+      }
+      const prev = front;
+      const next = prev < 0 ? 0 : 1 - prev;
+      front = next;
+      if (prev < 0 && performance.now() - mountedAt <= ARRIVAL_MS) instant();
+      setImage(next, url);
+      root.style.setProperty(`--sf${next}-z`, "-1");
+      root.style.setProperty(`--sf${1 - next}-z`, "-2");
+      setOn(next, true);
+      if (prev < 0) return;
+      fadeTimer = window.setTimeout(() => {
+        setOn(prev, false);
+        setImage(prev, null);
+      }, FADE_MS + 40);
+    };
+
+    const hide = () => {
+      job++;
+      if (front < 0) return;
+      window.clearTimeout(fadeTimer);
+      front = -1;
+      setOn(0, false);
+      setOn(1, false);
+      fadeTimer = window.setTimeout(() => {
+        setImage(0, null);
+        setImage(1, null);
+        root.removeAttribute("data-soundfield");
+      }, FADE_MS + 40);
+    };
+
+    /** `swap`: a new cover (cross-fade); otherwise repaint in place. */
+    const render = (swap: boolean) => {
+      if (!isWindowShown()) {
+        dirty = true;
+        return;
+      }
+      dirty = false;
+      const surface = readSurface();
+      if (!swatches || isLight(surface)) {
+        hide();
+        return;
+      }
+      const token = ++job;
+      void fieldImage(swatches, surface, el.clientWidth, el.clientHeight).then((url) => {
+        if (token !== job) {
+          if (url) URL.revokeObjectURL(url);
+          return;
+        }
+        if (url) show(url, swap || front < 0);
+        else hide();
+      });
+    };
+
+    let artToken = 0;
+    setArt.current = (url) => {
+      const token = ++artToken;
+      if (!url) {
+        swatches = null;
+        render(true);
+        return;
+      }
+      void extractSwatches(url).then((sw) => {
+        if (token !== artToken) return;
+        swatches = sw;
+        render(true);
+      });
+    };
+
+    const offShown = onWindowShown(() => {
+      if (isWindowShown() && dirty) render(false);
+    });
+    // Observing reports the current size once; only a real change repaints.
+    let size = `${el.clientWidth}x${el.clientHeight}`;
+    const ro = new ResizeObserver(() => {
+      const next = `${el.clientWidth}x${el.clientHeight}`;
+      if (next === size) return;
+      size = next;
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => render(false), 120);
+    });
+    ro.observe(el);
+    // Theme and "True black" both live on <html> attributes and re-point
+    // --surface, which the field's base and shading are mixed from.
+    const mo = new MutationObserver(() => render(false));
+    mo.observe(root, { attributes: true, attributeFilter: ["data-theme", "data-true-black"] });
+
+    return () => {
+      job++;
+      artToken++;
+      setArt.current = () => {};
+      offShown();
+      ro.disconnect();
+      mo.disconnect();
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(resizeTimer);
+      cancelAnimationFrame(instantFrame);
+      setImage(0, null);
+      setImage(1, null);
+      for (const k of ["--sf0-on", "--sf1-on", "--sf0-z", "--sf1-z"]) root.style.removeProperty(k);
+      root.removeAttribute("data-soundfield");
+      root.removeAttribute("data-sf-instant");
+    };
+  }, []);
+
+  useEffect(() => {
+    setArt.current(artUrl);
+  }, [artUrl]);
+
+  return (
+    <div ref={wrap} aria-hidden className="pointer-events-none absolute inset-0 -z-10 isolate">
+      <FieldCopies />
+    </div>
+  );
+}
