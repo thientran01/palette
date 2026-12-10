@@ -8,6 +8,8 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+## [1.0.17] - 2026-12-09
+
 ### Added
 
 - Optional word timing from the Echora Kara model, for a PC where Echora is set up. Echora was trained on singing, so words land on the beat. It runs on that PC's own graphics card, nothing of it ships with Palette, and on any other PC nothing changes. Where it's set up, Preferences gets an "Echora word timing" switch, and turning it off brings back the built-in timing.
