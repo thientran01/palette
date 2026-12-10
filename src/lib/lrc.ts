@@ -18,6 +18,9 @@ export interface LyricWord {
   /** Timed by the listener's hand (karaoke/fixes.rs, lib/lineFix.ts):
    * tapped in, or one word holding the line to light it whole. */
   fixed?: "timed" | "plain";
+  /** Echora only (echora.rs): sung on its backing stream, over the
+   * lead, with its own timing. */
+  backing?: boolean;
 }
 
 export interface LyricLine {
@@ -233,7 +236,8 @@ function backingWords(line: LyricLine, words: LyricWord[]): LyricWord[] {
   return words.flatMap(word => {
     const start = offset;
     offset += word.text.length;
-    if (offset <= phrase.textStart) return [word];
+    // Already timed as a backing word (Echora): keep that timing.
+    if (offset <= phrase.textStart || word.backing) return [word];
     const cut = Math.max(phrase.textStart - start, 0);
     const backing: LyricWord = { ...word, text: word.text.slice(cut),
       t: time(start + cut), end: time(offset), timing: "phrase", points: undefined };

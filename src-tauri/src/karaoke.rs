@@ -309,6 +309,9 @@ pub struct KaraokeReady {
 
 struct Rec {
     research: Option<u64>,
+    /// Echora times this listen (echora.rs), decided when it was armed, so
+    /// flipping the Prefs switch mid-song applies from the next song.
+    echora: bool,
     library_revision: u64,
     key: String,
     artist: String,
@@ -481,9 +484,11 @@ fn lock_misses() -> std::sync::MutexGuard<'static, HashSet<(String, u64)>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn karaoke_dir(app: &AppHandle) -> Option<PathBuf> {
+fn karaoke_dir_for(app: &AppHandle, echora: bool) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|d| {
-        d.join(if crate::vocal_preview::enabled() {
+        d.join(if echora {
+            crate::echora::CACHE_DIR
+        } else if crate::vocal_preview::enabled() {
             crate::vocal_preview::CACHE_DIR
         } else {
             KARAOKE_DIR
@@ -520,6 +525,25 @@ fn load_cached(dir: &Path, key: &str, synced: Option<&str>, preview_enabled: boo
         .is_some_and(|root| crate::sync_library::flags(root, key).0)
     {
         return Vec::new();
+    }
+    if crate::echora::enabled() {
+        // Echora: its own sync when it has one, else MMS's.
+        if let Some(parent) = dir.parent() {
+            let echora = read_file_preserving(
+                &parent
+                    .join(crate::echora::CACHE_DIR)
+                    .join(format!("{key}.json")),
+                synced,
+            );
+            if !echora.is_empty() {
+                sync_state(key, "saved", "Echora timing.");
+                return echora;
+            }
+            return read_file_preserving(
+                &parent.join(KARAOKE_DIR).join(format!("{key}.json")),
+                synced,
+            );
+        }
     }
     if preview_enabled {
         if let Some(parent) = dir.parent() {
@@ -573,6 +597,9 @@ pub(crate) fn read_saved(path: &Path, synced: Option<&str>) -> Option<SavedFile>
 
 /// Saved under the current recipe and detail: nothing left to relearn.
 fn settled(path: &Path, file: &StoreFile) -> bool {
+    if crate::echora::is_cache(path) {
+        return file.recipe == crate::echora::RECIPE;
+    }
     !missing_lines(&file.unheard)
         && file.recipe == crate::vocal_preview::cache_recipe(path, recipe())
         && (crate::acoustic::assets().is_none()
@@ -1104,7 +1131,14 @@ pub(crate) fn saved_source(root: &Path, key: &str) -> Option<String> {
         #[serde(default)]
         words: Vec<serde::de::IgnoredAny>,
     }
-    let path = root.join(KARAOKE_DIR).join(format!("{key}.json"));
+    // Echora's syncs pin their lyrics too while it's on.
+    let echora = crate::echora::enabled()
+        .then(|| {
+            root.join(crate::echora::CACHE_DIR)
+                .join(format!("{key}.json"))
+        })
+        .filter(|p| p.is_file());
+    let path = echora.unwrap_or_else(|| root.join(KARAOKE_DIR).join(format!("{key}.json")));
     if !path.is_file() {
         return None;
     }
@@ -1384,7 +1418,8 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
         return;
     }
     // Only eligible listens need lyrics/cache disk reads.
-    let Some(dir) = karaoke_dir(app) else {
+    let echora = crate::echora::enabled();
+    let Some(dir) = karaoke_dir_for(app, echora) else {
         return;
     };
     let Ok(library_revision) = crate::sync_library::generation(dir.parent().unwrap_or(&dir), &key)
@@ -1403,11 +1438,14 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
     );
     if late {
         let root = dir.parent().unwrap_or(&dir);
-        let worth = synced.as_deref().is_some_and(|synced| {
-            let lines = align::parse_lrc(synced);
-            judgeable_lines(&lines, origin_ms, np.duration_ms, np.duration_ms) >= COLLAPSE_MIN_LINES
-                && wants_partial(root, &dir, &key, synced)
-        });
+        // Echora learns only from whole listens.
+        let worth = !echora
+            && synced.as_deref().is_some_and(|synced| {
+                let lines = align::parse_lrc(synced);
+                judgeable_lines(&lines, origin_ms, np.duration_ms, np.duration_ms)
+                    >= COLLAPSE_MIN_LINES
+                    && wants_partial(root, &dir, &key, synced)
+            });
         if !worth {
             *declined() = Some(key);
             return;
@@ -1424,6 +1462,7 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
     );
     let mut rec = Rec {
         research: None,
+        echora,
         library_revision,
         key,
         artist: np.artist.clone(),
@@ -1438,11 +1477,13 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
         samples: Vec::with_capacity(TARGET_HZ as usize * reserve_secs(np.duration_ms)),
         // Reserved like `samples`, so the capture thread never stops to
         // move tens of megabytes mid-song.
-        stereo: (crate::vocal_preview::enabled() || acoustic::second_ear_installed()).then(|| {
-            Vec::with_capacity(
-                crate::loopback::SAMPLE_RATE as usize * 2 * reserve_secs(np.duration_ms),
-            )
-        }),
+        // Echora reads the mono recording only.
+        stereo: (crate::vocal_preview::enabled() || (acoustic::second_ear_installed() && !echora))
+            .then(|| {
+                Vec::with_capacity(
+                    crate::loopback::SAMPLE_RATE as usize * 2 * reserve_secs(np.duration_ms),
+                )
+            }),
         peak: 0.0,
         started: None,
         received: 0,
@@ -1944,7 +1985,7 @@ fn evict_dump_dirs(parent: &Path) {
 
 fn commit_sync(app: &AppHandle, rec: Rec) {
     let _status = SyncAttempt(rec.key.clone());
-    let Some(karaoke_dir) = karaoke_dir(app) else {
+    let Some(karaoke_dir) = karaoke_dir_for(app, rec.echora) else {
         return;
     };
     // Opt-in evidence dump (settings.json "karaokeDump": true) — the
@@ -2041,6 +2082,10 @@ fn commit_recording(
     // A partial listen only fills lines a sync is missing (or starts one),
     // and only the acoustic aligner can leave the lines it didn't hold.
     let partial = !whole_listen(&rec, &map);
+    if rec.echora {
+        commit_echora(rec, &synced, &lines, &map, partial, karaoke_dir, publish);
+        return;
+    }
     if partial
         && (acoustic::assets().is_none() || !wants_partial(root, karaoke_dir, &rec.key, &synced))
     {
@@ -2263,6 +2308,101 @@ fn commit_recording(
     });
 }
 
+/// Echora's half of `commit_recording` (echora.rs): whole
+/// listens only, one listen per sync, no merging, no takes.
+fn commit_echora(
+    rec: Rec,
+    synced: &str,
+    lines: &[align::TimedLine],
+    map: &TimeMap,
+    partial: bool,
+    karaoke_dir: &Path,
+    publish: impl FnOnce(KaraokeReady),
+) {
+    if partial {
+        finish_sync_state(
+            &rec.key,
+            "waiting",
+            "Echora learns a song from a whole listen.",
+        );
+        return;
+    }
+    let root = karaoke_dir.parent().unwrap_or(karaoke_dir);
+    let pcm: Vec<i16> = rec
+        .samples
+        .iter()
+        .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
+        .collect();
+    let started = Instant::now();
+    let words = match crate::echora::align(&pcm, lines, map, &root.join("echora-work")) {
+        Ok(words) => words,
+        Err(e) => {
+            sync_state(
+                &rec.key,
+                "failed",
+                "Echora couldn’t align this listen. Existing timing is preserved.",
+            );
+            log::warn!("karaoke: echora alignment failed for {} ({e})", rec.title);
+            return;
+        }
+    };
+    log::info!(
+        "karaoke: echora aligned {} words for {} in {:.2}s",
+        words.len(),
+        rec.title,
+        started.elapsed().as_secs_f64()
+    );
+    if line_coverage(lines, &words) < MIN_LINE_COVERAGE {
+        sync_state(
+            &rec.key,
+            "failed",
+            "Echora matched too few lines. Existing timing is preserved.",
+        );
+        return;
+    }
+    if collapsed(&words) {
+        sync_state(
+            &rec.key,
+            "failed",
+            "This listen didn’t pick up the vocals. Word sync was not saved; play it again to retry.",
+        );
+        log::warn!(
+            "karaoke: echora found no vocals in {} — not saved",
+            rec.title
+        );
+        return;
+    }
+    let _library_guard = crate::sync_library::lock();
+    if !crate::sync_library::current_locked(root, &rec.key, rec.library_revision) {
+        sync_state(
+            &rec.key,
+            "waiting",
+            "Saved timing was changed while this listen was processing. Replay to learn again.",
+        );
+        return;
+    }
+    if let Err(e) = write_listens(karaoke_dir, &rec.key, synced, &words, 1, &[])
+        .map_err(|e| e.to_string())
+        .and_then(|()| crate::sync_library::complete_locked(root, &rec.key))
+    {
+        sync_state(
+            &rec.key,
+            "failed",
+            "Timing was aligned but couldn’t be saved on this device.",
+        );
+        log::warn!("karaoke: echora persist failed ({e})");
+        return;
+    }
+    sync_state(&rec.key, "saved", "Echora timing saved.");
+    publish(KaraokeReady {
+        artist: rec.artist,
+        title: rec.title,
+        album: rec.album,
+        duration_ms: rec.duration_ms,
+        words: fixes::apply(root, &rec.key, Some(synced), words),
+    });
+}
+
 // ── Word lead (docs/specs/2026-09-04-word-lead-nudge.md) ──
 //
 // How far BEFORE a word's aligned onset the frontend fires its wipe, on
@@ -2361,6 +2501,7 @@ mod tests {
         let key = lyrics::key_for_ms(&artist, &title, &album, duration_ms);
         let rec = Rec {
             research: None,
+            echora: false,
             library_revision: 0,
             key: key.clone(),
             artist: artist.clone(),
@@ -3486,6 +3627,7 @@ mod tests {
     pub(super) fn rec_with(anchors: Vec<(usize, i64)>, duration_ms: i64) -> Rec {
         Rec {
             research: None,
+            echora: false,
             library_revision: 0,
             key: "k".into(),
             artist: String::new(),

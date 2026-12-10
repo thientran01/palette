@@ -8,6 +8,10 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Added
+
+- Optional word timing from the Echora Kara model, for a PC where Echora is set up. Echora was trained on singing, so words land on the beat. It runs on that PC's own graphics card, nothing of it ships with Palette, and on any other PC nothing changes. Where it's set up, Preferences gets an "Echora word timing" switch, and turning it off brings back the built-in timing.
+
 ### Changed
 
 - Learning a song's word timing finishes about a quarter sooner. After each sync Palette still measured the singer's pitch on held notes (a median of 29 seconds a song), which nothing has shown since held notes stopped swaying in 1.0.14. That step is gone, and saved timing files are smaller.
