@@ -1126,6 +1126,8 @@ export default function Prefs() {
       startLogin,
       hideFs,
       seenIntro,
+      echoraAvailable,
+      echora,
       introLabel,
       version,
       confirmClear,

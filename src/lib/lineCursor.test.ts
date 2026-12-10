@@ -83,4 +83,13 @@ describe("backing words timed over the lead (Echora)", () => {
     expect(c.owns).toEqual([true, false, false, true]);
     expect(c.at(1600)).toBeCloseTo(c.offsets[3], 6);
   });
+  it("don't make the cursor race through the lead word before them", () => {
+    // "go" runs straight into "now" (a 150 ms gap): the cursor must cross
+    // only "go"'s width by then, not the backing phrase's too.
+    const words = [w(1000, 1450, "go "), w(1200, 1500, "(oh ", { backing: true }),
+      w(1300, 1550, "yeah) ", { backing: true }), w(1600, 1900, "now")];
+    const c = lineCursor(words, [20, 30, 40, 30]);
+    expect(c.offsets[3]).toBe(20);
+    expect(c.at(1300)).toBeLessThan(20);
+  });
 });

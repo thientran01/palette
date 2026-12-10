@@ -309,6 +309,9 @@ pub struct KaraokeReady {
 
 struct Rec {
     research: Option<u64>,
+    /// Echora times this listen (echora.rs), decided when it was armed, so
+    /// flipping the Prefs switch mid-song applies from the next song.
+    echora: bool,
     library_revision: u64,
     key: String,
     artist: String,
@@ -481,9 +484,9 @@ fn lock_misses() -> std::sync::MutexGuard<'static, HashSet<(String, u64)>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn karaoke_dir(app: &AppHandle) -> Option<PathBuf> {
+fn karaoke_dir_for(app: &AppHandle, echora: bool) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|d| {
-        d.join(if crate::echora::enabled() {
+        d.join(if echora {
             crate::echora::CACHE_DIR
         } else if crate::vocal_preview::enabled() {
             crate::vocal_preview::CACHE_DIR
@@ -1415,7 +1418,8 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
         return;
     }
     // Only eligible listens need lyrics/cache disk reads.
-    let Some(dir) = karaoke_dir(app) else {
+    let echora = crate::echora::enabled();
+    let Some(dir) = karaoke_dir_for(app, echora) else {
         return;
     };
     let Ok(library_revision) = crate::sync_library::generation(dir.parent().unwrap_or(&dir), &key)
@@ -1435,7 +1439,7 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
     if late {
         let root = dir.parent().unwrap_or(&dir);
         // Echora learns only from whole listens.
-        let worth = !crate::echora::enabled()
+        let worth = !echora
             && synced.as_deref().is_some_and(|synced| {
                 let lines = align::parse_lrc(synced);
                 judgeable_lines(&lines, origin_ms, np.duration_ms, np.duration_ms)
@@ -1458,6 +1462,7 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
     );
     let mut rec = Rec {
         research: None,
+        echora,
         library_revision,
         key,
         artist: np.artist.clone(),
@@ -1473,13 +1478,12 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
         // Reserved like `samples`, so the capture thread never stops to
         // move tens of megabytes mid-song.
         // Echora reads the mono recording only.
-        stereo: (crate::vocal_preview::enabled()
-            || (acoustic::second_ear_installed() && !crate::echora::enabled()))
-        .then(|| {
-            Vec::with_capacity(
-                crate::loopback::SAMPLE_RATE as usize * 2 * reserve_secs(np.duration_ms),
-            )
-        }),
+        stereo: (crate::vocal_preview::enabled() || (acoustic::second_ear_installed() && !echora))
+            .then(|| {
+                Vec::with_capacity(
+                    crate::loopback::SAMPLE_RATE as usize * 2 * reserve_secs(np.duration_ms),
+                )
+            }),
         peak: 0.0,
         started: None,
         received: 0,
@@ -1981,7 +1985,7 @@ fn evict_dump_dirs(parent: &Path) {
 
 fn commit_sync(app: &AppHandle, rec: Rec) {
     let _status = SyncAttempt(rec.key.clone());
-    let Some(karaoke_dir) = karaoke_dir(app) else {
+    let Some(karaoke_dir) = karaoke_dir_for(app, rec.echora) else {
         return;
     };
     // Opt-in evidence dump (settings.json "karaokeDump": true) — the
@@ -2078,7 +2082,7 @@ fn commit_recording(
     // A partial listen only fills lines a sync is missing (or starts one),
     // and only the acoustic aligner can leave the lines it didn't hold.
     let partial = !whole_listen(&rec, &map);
-    if crate::echora::enabled() {
+    if rec.echora {
         commit_echora(rec, &synced, &lines, &map, partial, karaoke_dir, publish);
         return;
     }
@@ -2497,6 +2501,7 @@ mod tests {
         let key = lyrics::key_for_ms(&artist, &title, &album, duration_ms);
         let rec = Rec {
             research: None,
+            echora: false,
             library_revision: 0,
             key: key.clone(),
             artist: artist.clone(),
@@ -3622,6 +3627,7 @@ mod tests {
     pub(super) fn rec_with(anchors: Vec<(usize, i64)>, duration_ms: i64) -> Rec {
         Rec {
             research: None,
+            echora: false,
             library_revision: 0,
             key: "k".into(),
             artist: String::new(),

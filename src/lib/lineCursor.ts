@@ -35,7 +35,8 @@ export const MIN_LETTER_MS = 55;
 export const PHRASE_GAP_MS = 220;
 
 export interface LineCursor {
-  /** Left edge of each word along the cursor, in the widths' unit. */
+  /** Left edge of each word along the cursor, in the widths' unit
+   * (owned words' widths only). */
   offsets: readonly number[];
   /** True for words the cursor paints; false for out-of-order words. */
   owns: readonly boolean[];
@@ -55,12 +56,6 @@ function soundEnd(w: LyricWord): number {
 }
 
 export function lineCursor(words: readonly LyricWord[], widths: readonly number[]): LineCursor {
-  const offsets: number[] = [];
-  let total = 0;
-  for (let i = 0; i < words.length; i++) {
-    offsets.push(total);
-    total += Math.max(0, widths[i] ?? 0);
-  }
   // In-order words only: an onset earlier than the last owned word's means
   // another voice, which keeps its own fill. So do words the aligner timed
   // as backing over the lead (Echora), which would otherwise push the
@@ -72,6 +67,14 @@ export function lineCursor(words: readonly LyricWord[], widths: readonly number[
     owns[i] = true;
     lastT = w.t;
   });
+  // The cursor runs over its own words only: another voice's width would
+  // make it race through the lead word before that voice.
+  const offsets: number[] = [];
+  let total = 0;
+  for (let i = 0; i < words.length; i++) {
+    offsets.push(total);
+    if (owns[i]) total += Math.max(0, widths[i] ?? 0);
+  }
   const seq = words.map((_, i) => i).filter(i => owns[i]);
   const keys: [number, number][] = [];
   seq.forEach((i, k) => {

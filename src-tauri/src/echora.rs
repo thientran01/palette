@@ -40,7 +40,10 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const HZ: u32 = 16_000;
 /// A line whose first word lands this much further from its LRC stamp than
 /// the song's usual offset is dropped (`drop_derailed`).
-const DERAIL_MS: i64 = 2_000;
+/// Not lower: a single LRC stamp off by 1.5-2.5 s happens
+/// (docs/specs/2026-11-13-karaoke-relook.md), and Echora, which never saw
+/// it, would be right there.
+const DERAIL_MS: i64 = 3_500;
 /// Lines with words needed before `drop_derailed` trusts the usual offset.
 const DERAIL_MIN_LINES: usize = 5;
 
@@ -67,16 +70,34 @@ pub fn enabled() -> bool {
     ON.load(Ordering::Relaxed) && available()
 }
 
-/// The Prefs switch, read at startup and on each change.
+/// The Prefs switch, read at startup and on each change. Off frees the
+/// GPU at once rather than after `IDLE`.
 pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
+    if !on {
+        // Off the caller's thread: a song being aligned holds the slot.
+        let _ = std::thread::Builder::new()
+            .name("echora-stop".into())
+            .spawn(|| {
+                let mut guard = slot().lock().unwrap_or_else(|e| e.into_inner());
+                if guard.take().is_some() {
+                    log::info!("karaoke: echora worker stopped (switched off)");
+                }
+            });
+    }
 }
 
+/// Read once: the media loop asks `enabled()` on every tick.
 fn launcher() -> Option<String> {
-    std::env::var("PALETTE_ECHORA")
-        .ok()
-        .filter(|v| !v.trim().is_empty() && Path::new(v.trim()).is_file())
-        .map(|v| v.trim().to_string())
+    static LAUNCHER: OnceLock<Option<String>> = OnceLock::new();
+    LAUNCHER
+        .get_or_init(|| {
+            std::env::var("PALETTE_ECHORA")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty() && Path::new(v).is_file())
+        })
+        .clone()
 }
 
 /// The model folder. The worker takes it per request, not at launch, so
@@ -495,9 +516,11 @@ fn line_words(
         for (j, (token, _)) in slots[k..run_end].iter().enumerate() {
             let j = j as i64;
             let (t, end, backing) = match (prev, next) {
-                (Some((a, _)), Some((b, _))) if spoken && b > a => {
-                    (a + (b - a) * j / n, a + (b - a) * (j + 1) / n, false)
+                (Some((a, pb)), Some((b, nb))) if spoken && b > a => {
+                    (a + (b - a) * j / n, a + (b - a) * (j + 1) / n, pb && nb)
                 }
+                // An opening bracket or quote belongs to the word after it.
+                (_, Some((b, backing))) if opens(token) => (b, b, backing),
                 (Some((a, backing)), _) => (a, a, backing),
                 (None, Some((b, backing))) => (b, b, backing),
                 (None, None) => unreachable!("the line has a timed word"),
@@ -514,6 +537,16 @@ fn line_words(
         k = run_end;
     }
     words
+}
+
+/// Punctuation only, starting with an opening bracket or quote.
+fn opens(token: &str) -> bool {
+    let core = token.trim();
+    !core.chars().any(char::is_alphanumeric)
+        && core
+            .chars()
+            .next()
+            .is_some_and(|c| "([{（［「『“‘«".contains(c))
 }
 
 /// The word over `span` (a char span of Echora's line text), from the
@@ -703,8 +736,9 @@ mod tests {
         let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
         let text: String = w.iter().map(|w| w.text.as_str()).collect();
         assert_eq!(text, "사랑해 (오)!");
+        // The opening bracket lights with the word it opens.
         let paren = w.iter().find(|w| w.text == "(").unwrap();
-        assert_eq!((paren.t, paren.end), (400, Some(400)));
+        assert_eq!((paren.t, paren.end, paren.backing), (500, Some(500), true));
         let oh = w.iter().find(|w| w.text == "오").unwrap();
         assert!(oh.backing);
         let close = w.last().unwrap();
@@ -726,6 +760,18 @@ mod tests {
         let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
         assert_eq!(w.len(), 3);
         assert_eq!((w[1].t, w[1].end), (200, Some(600)));
+        assert!(!w[1].backing);
+
+        // Between two backing words it's a backing word too.
+        let out = vec![json_line(
+            "one two three",
+            serde_json::json!([
+                {"text": "one", "start_ms": 100, "end_ms": 200, "stream": 2},
+                {"text": "three", "start_ms": 600, "end_ms": 800, "stream": 2}
+            ]),
+        )];
+        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
+        assert!(w[1].backing);
     }
 
     #[test]
