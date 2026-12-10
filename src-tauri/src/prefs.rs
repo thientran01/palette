@@ -157,6 +157,9 @@ pub struct PrefsSeed {
     lastfm_api_key: String,
     genius_token: String,
     seen_intro: bool,
+    /// Echora is set up on this PC (echora.rs), so Prefs shows its switch.
+    echora_available: bool,
+    karaoke_echora: bool,
     hotkeys: Vec<crate::HotkeyInfo>,
 }
 
@@ -177,6 +180,8 @@ pub async fn prefs_seed(app: AppHandle) -> PrefsSeed {
         lastfm_api_key: settings::get_string(&app, "lastfm_api_key").unwrap_or_default(),
         genius_token: settings::get_string(&app, crate::credits::TOKEN_KEY).unwrap_or_default(),
         seen_intro: settings::get_bool(&app, "seenIntro", false),
+        echora_available: crate::echora::available(),
+        karaoke_echora: settings::get_bool(&app, crate::echora::SETTING, true),
         hotkeys: crate::hotkey_snapshot(&app),
     }
 }
@@ -187,9 +192,10 @@ pub async fn prefs_seed(app: AppHandle) -> PrefsSeed {
 /// "hotkeys", autostart): those have their own typed setters that keep the
 /// tray mirror and geometry in sync, and the generic seam must never be a
 /// back door around them.
-const SETTABLE_KEYS: [&str; 6] = [
+const SETTABLE_KEYS: [&str; 7] = [
     "reactive_separator",
     "karaoke_lyrics",
+    crate::echora::SETTING,
     "launch_mode",
     "lastfm_api_key",
     "genius_token",
@@ -224,6 +230,9 @@ pub async fn set_setting(
         return Err("value too large".to_string());
     }
     crate::settings::set_value(&app, &key, value.clone());
+    if key == crate::echora::SETTING {
+        crate::echora::set_on(value.as_bool().unwrap_or(true));
+    }
     let _ = app.emit(
         "settings-changed",
         serde_json::json!({ "key": key, "value": value }),

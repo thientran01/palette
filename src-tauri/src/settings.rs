@@ -13,6 +13,14 @@
  * (a live set_value already clobbered the file wholesale). Writers are rare
  * (tray clicks, hand edits while the app is closed), and a hand-edit during
  * a live write still loses politely (last writer wins whole-file).
+ *
+ * A file that is there but can't be read is never taken for an empty one
+ * (2026-12-09). The first read used to cache `{}` on any failure, and the
+ * next set_value then saved that over the file: one antivirus or backup
+ * lock at startup would have cost every hotkey and API key. Now such a read
+ * is retried on the next call, and a value set meanwhile waits in memory
+ * until a read works. A file that reads but isn't a JSON object is copied
+ * to settings.json.bad before the settings start over.
  */
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,26 +33,69 @@ use tauri::{AppHandle, Manager};
 /// instance — the test seam that proves a set/get round-trip is cache-only.
 struct Cache {
     root: Option<Value>,
+    /// Values set while the file couldn't be read. They join the root the
+    /// first time a read works, and are written then.
+    unsaved: Vec<(String, Value)>,
+    /// The root holds values the file doesn't yet.
+    dirty: bool,
 }
 
 impl Cache {
     const fn new() -> Self {
-        Self { root: None }
+        Self {
+            root: None,
+            unsaved: Vec::new(),
+            dirty: false,
+        }
     }
 
-    fn load(&mut self, from_disk: impl FnOnce() -> Value) -> &mut Value {
-        self.root.get_or_insert_with(from_disk)
+    /// `from_disk` answers None when the file is there but can't be read
+    /// just now. That must never stand in for "no settings": the root is
+    /// what the next write saves over the file, so an empty one would wipe
+    /// every other key (hotkeys, the Last.fm key).
+    fn load(&mut self, from_disk: impl FnOnce() -> Option<Value>) -> Option<&mut Value> {
+        if self.root.is_none() {
+            let mut root = from_disk()?;
+            let map = root.as_object_mut().expect("the root is always an object");
+            for (key, value) in self.unsaved.drain(..) {
+                map.insert(key, value);
+                self.dirty = true;
+            }
+            self.root = Some(root);
+        }
+        self.root.as_mut()
     }
 
-    fn get(&mut self, key: &str, from_disk: impl FnOnce() -> Value) -> Option<Value> {
-        self.load(from_disk).get(key).cloned()
+    fn get(&mut self, key: &str, from_disk: impl FnOnce() -> Option<Value>) -> Option<Value> {
+        match self.load(from_disk) {
+            Some(root) => root.get(key).cloned(),
+            None => self
+                .unsaved
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone()),
+        }
     }
 
-    fn set(&mut self, key: &str, value: Value, from_disk: impl FnOnce() -> Value) {
-        self.load(from_disk)
-            .as_object_mut()
-            .expect("cached root is always an object")
-            .insert(key.to_string(), value);
+    fn set(&mut self, key: &str, value: Value, from_disk: impl FnOnce() -> Option<Value>) {
+        match self.load(from_disk) {
+            Some(root) => {
+                root.as_object_mut()
+                    .expect("the root is always an object")
+                    .insert(key.to_string(), value);
+                self.dirty = true;
+            }
+            None => {
+                self.unsaved.retain(|(k, _)| k != key);
+                self.unsaved.push((key.to_string(), value));
+            }
+        }
+    }
+
+    /// The file's next content, when the root holds something unwritten.
+    fn take_unwritten(&mut self) -> Option<String> {
+        let root = self.root.as_ref()?;
+        std::mem::take(&mut self.dirty).then(|| root.to_string())
     }
 }
 
@@ -62,16 +113,60 @@ fn path(app: &AppHandle) -> Option<PathBuf> {
         .map(|d| d.join("settings.json"))
 }
 
-fn read_disk(app: &AppHandle) -> Value {
-    path(app)
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+fn empty() -> Value {
+    Value::Object(Default::default())
+}
+
+/// The file's root. A missing file is no settings yet. A file that is
+/// there but can't be read (another program holds it) is None: try again
+/// later, never treat it as empty. A file that reads but isn't a JSON
+/// object can't get better, so it is copied to settings.json.bad for a
+/// hand rescue and the settings start over.
+fn read_disk(app: &AppHandle) -> Option<Value> {
+    let Some(p) = path(app) else {
+        return Some(empty());
+    };
+    match std::fs::read_to_string(&p) {
+        Ok(raw) => Some(parse(&raw).unwrap_or_else(|| {
+            let bad = p.with_extension("json.bad");
+            log::warn!(
+                "settings: settings.json is not a JSON object; kept a copy at {} and started over",
+                bad.display()
+            );
+            let _ = std::fs::copy(&p, &bad);
+            empty()
+        })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(empty()),
+        Err(e) => {
+            log::warn!("settings: settings.json can't be read right now: {e}");
+            None
+        }
+    }
+}
+
+fn parse(raw: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(raw)
+        .ok()
         .filter(Value::is_object)
-        .unwrap_or_else(|| Value::Object(Default::default()))
+}
+
+fn flush(app: &AppHandle, cache: &mut Cache, what: &str) {
+    let Some(serialized) = cache.take_unwritten() else {
+        return;
+    };
+    let Some(p) = path(app) else { return };
+    if let Err(e) = write_atomic(&p, serialized.as_bytes()) {
+        log::warn!("settings: {what} not persisted: {e}");
+    }
 }
 
 pub fn get_value(app: &AppHandle, key: &str) -> Option<Value> {
-    lock().get(key, || read_disk(app))
+    let mut cache = lock();
+    let value = cache.get(key, || read_disk(app));
+    // A read that just worked may have brought in values set while the
+    // file was unreadable.
+    flush(app, &mut cache, "earlier changes");
+    value
 }
 
 pub fn get_string(app: &AppHandle, key: &str) -> Option<String> {
@@ -87,29 +182,12 @@ pub fn get_bool(app: &AppHandle, key: &str, default: bool) -> bool {
 pub fn set_value(app: &AppHandle, key: &str, value: Value) {
     let mut cache = lock();
     cache.set(key, value, || read_disk(app));
-    let Some(p) = path(app) else { return };
-    let serialized = cache
-        .root
-        .as_ref()
-        .expect("set populates the root")
-        .to_string();
-    // In-session behavior rides the cache either way; a failed write
-    // only surfaces at next launch — say so instead of diverging silently.
-    if let Err(e) = write_atomic(&p, serialized.as_bytes()) {
-        log::warn!("settings: {key} not persisted: {e}");
+    if cache.root.is_none() {
+        log::warn!("settings: {key} is held in memory until settings.json can be read");
     }
+    flush(app, &mut cache, key);
 }
 
-/// Crash-safe file replace shared by every config writer (settings.json here,
-/// upnext.json, spotify_tokens.json). Write to a sibling temp file in the SAME
-/// directory, then `rename` it over the target: on NTFS a same-volume rename is
-/// atomic (Rust's `fs::rename` maps to MoveFileExW with MOVEFILE_REPLACE_EXISTING
-/// on Windows), so a crash mid-write leaves EITHER the old file or the fully
-/// written new one — never the truncated/empty file that plain `fs::write`
-/// produces when it opens the target with O_TRUNC before writing. Creates the
-/// parent dir. Callers already serialize their own writes (module mutexes), so
-/// the fixed per-target temp name never collides; a temp left by a prior crash
-/// is simply overwritten on the next write.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().ok_or_else(|| {
         std::io::Error::new(
@@ -171,7 +249,7 @@ mod tests {
         let loads = Cell::new(0);
         cache.set("a", json!(1), || {
             loads.set(loads.get() + 1);
-            json!({})
+            Some(json!({}))
         });
         assert_eq!(loads.get(), 1);
         let got = cache.get("a", || {
@@ -188,11 +266,11 @@ mod tests {
         let loads = Cell::new(0);
         cache.set("a", json!(1), || {
             loads.set(loads.get() + 1);
-            json!({})
+            Some(json!({}))
         });
         cache.set("b", json!(2), || {
             loads.set(loads.get() + 1);
-            json!({"a": 0})
+            Some(json!({"a": 0}))
         });
         assert_eq!(
             loads.get(),
@@ -201,5 +279,41 @@ mod tests {
         );
         assert_eq!(cache.get("a", || panic!("disk re-read")), Some(json!(1)));
         assert_eq!(cache.get("b", || panic!("disk re-read")), Some(json!(2)));
+    }
+
+    #[test]
+    fn an_unreadable_file_is_never_taken_for_no_settings() {
+        let mut cache = Cache::new();
+        // The file is there but locked: the change waits in memory, and
+        // nothing is ready to write over the file.
+        cache.set("companion", json!(false), || None);
+        assert_eq!(cache.take_unwritten(), None);
+        assert_eq!(cache.get("companion", || None), Some(json!(false)));
+        assert_eq!(cache.get("lastfm_api_key", || None), None);
+        // The next read works: the file's other keys survive, the waiting
+        // change joins them, and now there is something to write.
+        let on_disk = json!({"lastfm_api_key": "k", "companion": true});
+        assert_eq!(
+            cache.get("lastfm_api_key", || Some(on_disk.clone())),
+            Some(json!("k"))
+        );
+        let written: Value = serde_json::from_str(&cache.take_unwritten().unwrap()).unwrap();
+        assert_eq!(written, json!({"lastfm_api_key": "k", "companion": false}));
+        assert_eq!(cache.take_unwritten(), None, "written once");
+    }
+
+    #[test]
+    fn a_plain_read_writes_nothing() {
+        let mut cache = Cache::new();
+        assert_eq!(cache.get("a", || Some(json!({"a": 1}))), Some(json!(1)));
+        assert_eq!(cache.take_unwritten(), None);
+    }
+
+    #[test]
+    fn only_a_json_object_parses_as_settings() {
+        assert_eq!(parse(r#"{"a":1}"#), Some(json!({"a": 1})));
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("[1]"), None);
+        assert_eq!(parse(r#"{"a":"#), None);
     }
 }

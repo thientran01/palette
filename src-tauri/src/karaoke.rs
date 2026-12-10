@@ -193,8 +193,9 @@ const COLLAPSE_MIN_LINES: usize = 8;
 const STORE_V: u32 = 5;
 /// What a v5 file carries beyond its words: 1 per-letter spelling points,
 /// 2 digits spelled as said, 3 the review's support per word (the Lyric
-/// syncs panel's estimate), 4 that plus the singer's voice on held notes
-/// (voice.rs), 5 that plus a second listen on every doubted line (no pass
+/// syncs panel's estimate), 4 that plus the second ear on doubted lines
+/// (and, until it was dropped on 2026-12-09, the singer's pitch on held
+/// notes, which nothing displayed after 2026-11-10), 5 that plus a second listen on every doubted line (no pass
 /// cap, 2026-11-10), 6 that plus windows moved for a song whose stamps run
 /// late (`acoustic::late_stamps`), 7 that plus doubted or jammed lines
 /// looked for again between their sure neighbours (`acoustic`'s relook).
@@ -523,7 +524,7 @@ fn load_cached(dir: &Path, key: &str, synced: Option<&str>, preview_enabled: boo
         return Vec::new();
     }
     if crate::echora::enabled() {
-        // The Echora trial: its own sync when it has one, else MMS's.
+        // Echora: its own sync when it has one, else MMS's.
         if let Some(parent) = dir.parent() {
             let echora = read_file_preserving(
                 &parent
@@ -677,8 +678,7 @@ fn listen_offset(saved: &[Word], new: &[Word]) -> Option<(i64, usize)> {
     Some((*diffs.select_nth_unstable(mid).1, n))
 }
 
-/// `words` moved by `by` ms. A voice track counts from its word's onset,
-/// so it moves with it.
+/// `words` moved by `by` ms.
 fn shifted(words: &[Word], by: i64) -> Vec<Word> {
     words
         .iter()
@@ -847,8 +847,8 @@ fn fold_listen(
 }
 
 /// The saved sync a new listen of the same lyrics merges into: decoded under
-/// the same recipe, with the review's support (and the voice, when the
-/// second ear is installed), and not deleted in the library.
+/// the same recipe, with the review's support (and the second ear's
+/// re-listen, when it is installed), and not deleted in the library.
 fn mergeable(root: &Path, path: &Path, key: &str, synced: &str) -> Option<StoreFile> {
     let file = read_store(path, Some(synced), false)?;
     let detail = if acoustic::second_ear_installed() {
@@ -1038,8 +1038,8 @@ fn superseded(stored: &str, expected: &str) -> bool {
     expected == acoustic::RECIPE && acoustic::EARLIER_RECIPES.contains(&stored)
 }
 
-/// The detail this install writes: the voice pass needs the second ear, so
-/// a song saved without it says 3 and relearns once the separator arrives.
+/// The detail this install writes: a song saved without the second ear
+/// says 3 and relearns once the separator arrives.
 fn detail_v() -> u32 {
     if acoustic::second_ear_installed() {
         RELOOK_DETAIL_V
@@ -1128,7 +1128,7 @@ pub(crate) fn saved_source(root: &Path, key: &str) -> Option<String> {
         #[serde(default)]
         words: Vec<serde::de::IgnoredAny>,
     }
-    // The Echora trial's syncs pin their lyrics too while it's on.
+    // Echora's syncs pin their lyrics too while it's on.
     let echora = crate::echora::enabled()
         .then(|| {
             root.join(crate::echora::CACHE_DIR)
@@ -1434,7 +1434,7 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
     );
     if late {
         let root = dir.parent().unwrap_or(&dir);
-        // The Echora trial learns only from whole listens.
+        // Echora learns only from whole listens.
         let worth = !crate::echora::enabled()
             && synced.as_deref().is_some_and(|synced| {
                 let lines = align::parse_lrc(synced);
@@ -1469,13 +1469,17 @@ pub fn observe(app: &AppHandle, np: &NowPlaying) {
         phase: 0,
         acc: 0.0,
         n: 0,
-        samples: Vec::with_capacity(TARGET_HZ as usize * 240),
+        samples: Vec::with_capacity(TARGET_HZ as usize * reserve_secs(np.duration_ms)),
         // Reserved like `samples`, so the capture thread never stops to
         // move tens of megabytes mid-song.
-        // The Echora trial reads the mono recording only.
+        // Echora reads the mono recording only.
         stereo: (crate::vocal_preview::enabled()
             || (acoustic::second_ear_installed() && !crate::echora::enabled()))
-        .then(|| Vec::with_capacity(crate::loopback::SAMPLE_RATE as usize * 2 * 240)),
+        .then(|| {
+            Vec::with_capacity(
+                crate::loopback::SAMPLE_RATE as usize * 2 * reserve_secs(np.duration_ms),
+            )
+        }),
         peak: 0.0,
         started: None,
         received: 0,
@@ -1533,6 +1537,14 @@ pub fn on_capture_stop(app: &AppHandle) {
     if let Some(rec) = lock_rec().take() {
         try_commit(app, rec);
     }
+}
+
+/// Seconds of audio a recording of a song this long reserves up front: the
+/// whole song and a little over, up to the recorder's limit. A flat four
+/// minutes made every longer song outgrow its stereo buffer mid-song, and
+/// the capture thread stopped to copy about 46 MB.
+fn reserve_secs(duration_ms: i64) -> usize {
+    ((duration_ms.max(0) / 1000) as usize + 10).min(MAX_SAMPLES / TARGET_HZ as usize)
 }
 
 /// Feed one capture block of mono frames, plus the same block as
@@ -2292,7 +2304,7 @@ fn commit_recording(
     });
 }
 
-/// The Echora trial's half of `commit_recording` (echora.rs): whole
+/// Echora's half of `commit_recording` (echora.rs): whole
 /// listens only, one listen per sync, no merging, no takes.
 fn commit_echora(
     rec: Rec,
@@ -3222,6 +3234,15 @@ mod tests {
         // A line already sure stays, however sure the new listen is.
         let surer = vec![checked(1_000, 1_300, 0.99)];
         assert_eq!(merge_listens(&saved, &surer), (saved.clone(), 0));
+    }
+
+    #[test]
+    fn a_recording_reserves_the_whole_song_up_to_the_limit() {
+        assert_eq!(reserve_secs(200_000), 210);
+        assert_eq!(reserve_secs(330_000), 340);
+        // Never past the recorder's own eight-minute cut.
+        assert_eq!(reserve_secs(3_600_000), 480);
+        assert_eq!(reserve_secs(-5), 10);
     }
 
     #[test]

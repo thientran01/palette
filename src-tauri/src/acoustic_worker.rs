@@ -20,9 +20,6 @@ const IDLE: Duration = Duration::from_secs(5 * 60);
 /// times slower) or a very long song reaches it; lines left keep the mix's
 /// timing.
 const EAR_DEADLINE: Duration = Duration::from_secs(360);
-/// The voice pass on held notes (voice.rs) starts no stretch this long
-/// after it began. Its budget is about 64s on Thien's PC.
-const VOICE_DEADLINE: Duration = Duration::from_secs(90);
 struct Request {
     pcm: Vec<i16>,
     /// Full-rate stereo kept for separation (the vocal trial, or the
@@ -211,8 +208,7 @@ fn run(rx: mpsc::Receiver<Request>) {
             let model = &mut models.aligner;
             let aligning = Instant::now();
             let hz = crate::karaoke::TARGET_HZ;
-            // One ear for the review and the voice pass, so held notes in
-            // stretches the review already separated cost nothing.
+            // The review's second ear.
             let mut ear = separator.as_mut().filter(|_| !preview).map(|separator| {
                 VocalEar::new(
                     separator,
@@ -226,7 +222,7 @@ fn run(rx: mpsc::Receiver<Request>) {
             if vocals.is_none() {
                 model.record_take(request.pcm.len(), &request.map);
             }
-            let mut result = if let Some(vocals) = vocals.as_deref() {
+            let result = if let Some(vocals) = vocals.as_deref() {
                 model.align_guided_entries(vocals, &request.lines, &request.map, None)
             } else if let Some(ear) = ear.as_mut() {
                 model.align_reviewed(
@@ -244,27 +240,6 @@ fn run(rx: mpsc::Receiver<Request>) {
             let cut = model.take_cut();
             let aligned = aligning.elapsed();
             let (heard, passes) = ear.as_ref().map_or((0, 0), |e| (e.heard, e.passes));
-            // The singer's voice on held notes, with the same separator.
-            // The vocal trial (whole-song vocals) skips it: dev-only.
-            if let (Ok(words), Some(ear)) = (result.as_mut(), ear.as_mut()) {
-                let voicing = Instant::now();
-                ear.deadline = Some(voicing + VOICE_DEADLINE);
-                let voiced = crate::voice::listen(
-                    words,
-                    &request.map,
-                    request.pcm.len(),
-                    hz,
-                    ear,
-                    crate::voice::PASS_BUDGET,
-                );
-                log::info!(
-                    "karaoke: voice on {} of {} held notes in {:.2}s ({} passes)",
-                    voiced,
-                    words.iter().filter(|w| crate::voice::is_held(w)).count(),
-                    voicing.elapsed().as_secs_f64(),
-                    ear.passes - passes,
-                );
-            }
             log::info!(
                 "karaoke: model reused={}, load {:.2}s, align {:.2}s, second ear on {:.1}s of {:.1}s ({} passes, {}), take {} KB",
                 reused,

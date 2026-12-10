@@ -1,18 +1,21 @@
-//! Opt-in development-only Echora Kara trial: word timing from the Echora
-//! Kara 700M aligner (its own Python pipeline, on the GPU) instead of
-//! MMS_FA, to compare by ear. Never enabled in release builds.
+//! Opt-in word timing from the Echora Kara 700M aligner (its own Python
+//! pipeline, on the GPU) instead of MMS_FA, for a PC that has Echora set up
+//! (Thien's). Nothing of Echora ships with Palette: it runs only where
+//! `PALETTE_ECHORA` names an existing launcher, and the Prefs switch
+//! (`SETTING`, shown only then) turns it off again. Everywhere else
+//! Palette uses MMS as before.
 //!
-//! `PALETTE_ECHORA` names a launcher (a .cmd on Thien's PC, in
-//! C:\Projects\echora-bench) that starts Echora's JSON-lines worker
-//! (`python -m echora_kara.inference.worker`) with its venv and
-//! environment. The worker keeps the model loaded between songs; it is
-//! stopped after `IDLE` so it doesn't hold the GPU's memory while a game
-//! runs.
+//! The launcher (a .cmd on Thien's PC, in C:\Projects\echora-bench) starts
+//! Echora's JSON-lines worker (`python -m echora_kara.inference.worker`)
+//! with its venv and environment. The worker keeps the model loaded between
+//! songs; it is stopped after `IDLE` so it doesn't hold the GPU's memory
+//! while a game runs.
 //!
 //! Echora aligns the whole recording without the LRC's line stamps
 //! (2026-12-09 bench: JamendoLyrics 97.7% of words within 300 ms against
-//! MMS's 95.4%; Korean CSD roughly level). Its syncs live in their own
-//! folder (`CACHE_DIR`), so switching the trial off shows MMS's again.
+//! MMS's 95.4%; Korean CSD roughly level). Thien, by ear (2026-12-10): "it
+//! gets rhythm of songs so well it make it so much livelier". Its syncs live
+//! in their own folder (`CACHE_DIR`), so switching it off shows MMS's again.
 use crate::align::{tokenize, TimeMap, TimedLine, Word, WordPoint};
 use std::{
     fs::File,
@@ -20,6 +23,7 @@ use std::{
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
         Mutex, OnceLock,
     },
@@ -42,21 +46,37 @@ const DERAIL_MIN_LINES: usize = 5;
 
 type Result<T> = std::result::Result<T, String>;
 
-/// A sync saved by this trial (its own folder).
+/// The Prefs switch (settings.json), on by default where Echora is set up.
+pub const SETTING: &str = "karaoke_echora";
+static ON: AtomicBool = AtomicBool::new(true);
+
+/// A sync saved by Echora (its own folder).
 pub fn is_cache(path: &Path) -> bool {
     path.parent()
         .and_then(Path::file_name)
         .is_some_and(|n| n == CACHE_DIR)
 }
 
+/// Echora is set up on this PC: `PALETTE_ECHORA` names a launcher that
+/// exists.
+pub fn available() -> bool {
+    launcher().is_some()
+}
+
 pub fn enabled() -> bool {
-    cfg!(debug_assertions) && launcher().is_some()
+    ON.load(Ordering::Relaxed) && available()
+}
+
+/// The Prefs switch, read at startup and on each change.
+pub fn set_on(on: bool) {
+    ON.store(on, Ordering::Relaxed);
 }
 
 fn launcher() -> Option<String> {
     std::env::var("PALETTE_ECHORA")
         .ok()
-        .filter(|v| !v.trim().is_empty())
+        .filter(|v| !v.trim().is_empty() && Path::new(v.trim()).is_file())
+        .map(|v| v.trim().to_string())
 }
 
 /// The model folder. The worker takes it per request, not at launch, so

@@ -254,8 +254,7 @@ pub fn passes(samples: usize, rate: u32) -> usize {
 
 /// The separator as the review's second ear (`acoustic::SecondEar`) on
 /// one recording: the capture's stereo when the recorder kept it. One ear
-/// serves the whole job, so the voice pass (voice.rs) hears a held note
-/// inside a stretch the review already separated for free.
+/// serves the whole job and keeps the stretches it has separated.
 pub struct VocalEar<'a> {
     pub separator: &'a mut VocalSeparator,
     pub stereo: Option<&'a Stereo>,

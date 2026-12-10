@@ -316,7 +316,9 @@ export function ProgressBar({ np, size = "md" }: { np: NowPlaying; size?: "md" |
           if (e.key === "End") commands.seekAbs(np.duration_ms);
         }}
         onPointerDown={(e) => {
-          if (!seekable || !barRef.current) return;
+          // Primary button only: a right-click opens the widget menu, and
+          // used to seek to where it landed as well.
+          if (e.button !== 0 || !seekable || !barRef.current) return;
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
           } catch {

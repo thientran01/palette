@@ -393,7 +393,7 @@ fn list(root: &Path) -> Result<Vec<SavedSync>, String> {
     let mut seen = std::collections::HashSet::new();
     // key -> (newest save, the newest file's check, relearns)
     let mut found: BTreeMap<String, (u64, Option<Check>, bool)> = BTreeMap::new();
-    // The Echora trial lists only its own syncs, so the panel shows which
+    // Echora lists only its own syncs, so the panel shows which
     // songs it has learned.
     let dirs: Vec<&str> = if crate::echora::enabled() {
         vec![crate::echora::CACHE_DIR]

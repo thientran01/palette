@@ -8,10 +8,6 @@ export interface LyricWord {
   points?: { t: number; fraction: number }[];
   /** Source-timed vocal phrase, not an acoustically measured word. */
   timing?: "phrase";
-  /** Held notes only: the separated vocal every 10 ms from `t` (voice.rs).
-   * `c` is pitch in cents from A440 (-32768 unvoiced), `l` loudness 0-100
-   * across the song's held notes. Drives voiceMotion.ts. */
-  voice?: { c: number[]; l: number[] };
   /** Stamp of the LRC line this word belongs to (align.rs). Attachment
    * keys on this when present — a word placed before its own stamp must
    * not land on the previous row. */
@@ -22,7 +18,7 @@ export interface LyricWord {
   /** Timed by the listener's hand (karaoke/fixes.rs, lib/lineFix.ts):
    * tapped in, or one word holding the line to light it whole. */
   fixed?: "timed" | "plain";
-  /** Echora trial only (echora.rs): sung on its backing stream, over the
+  /** Echora only (echora.rs): sung on its backing stream, over the
    * lead, with its own timing. */
   backing?: boolean;
 }
@@ -240,12 +236,12 @@ function backingWords(line: LyricLine, words: LyricWord[]): LyricWord[] {
   return words.flatMap(word => {
     const start = offset;
     offset += word.text.length;
-    // Already timed as a backing word (Echora trial): keep that timing.
+    // Already timed as a backing word (Echora): keep that timing.
     if (offset <= phrase.textStart || word.backing) return [word];
     const cut = Math.max(phrase.textStart - start, 0);
     const backing: LyricWord = { ...word, text: word.text.slice(cut),
-      t: time(start + cut), end: time(offset), timing: "phrase", points: undefined, voice: undefined };
-    return cut ? [{ ...word, text: word.text.slice(0, cut), points: undefined, voice: undefined }, backing] : [backing];
+      t: time(start + cut), end: time(offset), timing: "phrase", points: undefined };
+    return cut ? [{ ...word, text: word.text.slice(0, cut), points: undefined }, backing] : [backing];
   });
 }
 

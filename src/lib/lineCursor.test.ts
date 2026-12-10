@@ -74,7 +74,7 @@ describe("other voices keep their own fill", () => {
   });
 });
 
-describe("backing words timed over the lead (Echora trial)", () => {
+describe("backing words timed over the lead (Echora)", () => {
   it("keep their own timing and leave the next lead word on the cursor", () => {
     // "go (oh yeah) now": the backing "yeah" starts after the lead's "now".
     const words = [w(1000, 1300, "go "), w(1200, 1500, "(oh ", { backing: true }),

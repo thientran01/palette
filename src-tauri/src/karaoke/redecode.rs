@@ -259,11 +259,10 @@ fn redecode(
     let started = Instant::now();
     let lines = align::parse_lrc(&job.synced);
     let words = decode_listens(decoder, &job.file.takes, &lines)?;
-    let mut words = words.ok_or("no takes")?;
+    let words = words.ok_or("no takes")?;
     if line_coverage(&lines, &words) < MIN_LINE_COVERAGE || collapsed(&words) {
         return Err("the new decode found too little".into());
     }
-    carry_voice(&job.store.words, &mut words);
     let moved = moved_words(&job.store.words, &words);
     {
         let _library = crate::sync_library::lock();
@@ -330,59 +329,9 @@ fn moved_words(old: &[Word], new: &[Word]) -> usize {
         .count()
 }
 
-/// The singer's voice (voice.rs) needs audio a re-decode doesn't have, so
-/// held words keep the track their listen measured, matched by line, place
-/// in the line and text, and re-cut to the word's new onset and length:
-/// the track is the voice at absolute song times, so a moved onset reads
-/// the frames that are now under it, and frames outside what was measured
-/// are unvoiced.
-fn carry_voice(old: &[Word], new: &mut [Word]) {
-    use crate::voice::{is_held, VoiceTrack, HOP_MS, UNVOICED};
-    let mut tracks: HashMap<(i64, usize), &Word> = HashMap::new();
-    let mut place: HashMap<i64, usize> = HashMap::new();
-    for w in old {
-        let Some(line_t) = w.line_t else { continue };
-        let i = place.entry(line_t).or_default();
-        if w.voice.is_some() {
-            tracks.insert((line_t, *i), w);
-        }
-        *i += 1;
-    }
-    place.clear();
-    for w in new.iter_mut() {
-        let Some(line_t) = w.line_t else { continue };
-        let i = place.entry(line_t).or_default();
-        let at = *i;
-        *i += 1;
-        let Some(before) = tracks.get(&(line_t, at)).filter(|b| b.text == w.text) else {
-            continue;
-        };
-        let Some(track) = before.voice.as_ref() else {
-            continue;
-        };
-        if !is_held(w) {
-            continue;
-        }
-        let frames = (w.end.unwrap_or(w.t) + crate::voice::TAIL_MS - w.t) / HOP_MS;
-        let shift = (w.t - before.t) as f64 / HOP_MS as f64;
-        let mut c = Vec::with_capacity(frames.max(1) as usize);
-        let mut l = Vec::with_capacity(frames.max(1) as usize);
-        for k in 0..frames.max(1) {
-            let j = (k as f64 + shift).round();
-            let j = (j >= 0.0).then_some(j as usize);
-            c.push(j.and_then(|j| track.c.get(j).copied()).unwrap_or(UNVOICED));
-            l.push(j.and_then(|j| track.l.get(j).copied()).unwrap_or(0));
-        }
-        if c.iter().any(|&x| x != UNVOICED) {
-            w.voice = Some(VoiceTrack { c, l });
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voice::{VoiceTrack, UNVOICED};
 
     fn word(line_t: i64, text: &str, t: i64, end: i64) -> Word {
         Word {
@@ -392,55 +341,6 @@ mod tests {
             line_t: Some(line_t),
             ..Word::default()
         }
-    }
-
-    #[test]
-    fn held_words_keep_their_voice_at_the_same_song_times() {
-        let mut held = word(1_000, "love", 1_000, 1_600);
-        held.voice = Some(VoiceTrack {
-            c: (0..72).map(|k| k as i16).collect(),
-            l: vec![50; 72],
-        });
-        let old = vec![word(1_000, "my", 800, 1_000), held];
-        // The onset moved 30 ms later and the note got shorter.
-        let mut new = vec![
-            word(1_000, "my", 800, 1_030),
-            word(1_000, "love", 1_030, 1_530),
-        ];
-        carry_voice(&old, &mut new);
-        let voice = new[1].voice.as_ref().unwrap();
-        assert_eq!(voice.c.len(), (500 + crate::voice::TAIL_MS) as usize / 10);
-        assert_eq!(voice.c[0], 3, "frame 0 is what was measured 30 ms in");
-        assert_eq!(*voice.c.last().unwrap(), 64);
-        assert!(new[0].voice.is_none());
-        // Moved earlier: the frames before what was measured are unvoiced.
-        let mut earlier = vec![word(1_000, "my", 800, 950), word(1_000, "love", 950, 1_600)];
-        carry_voice(&old, &mut earlier);
-        let voice = earlier[1].voice.as_ref().unwrap();
-        assert_eq!(
-            &voice.c[..6],
-            &[UNVOICED, UNVOICED, UNVOICED, UNVOICED, UNVOICED, 0]
-        );
-        assert_eq!(voice.l[0], 0);
-    }
-
-    #[test]
-    fn voice_stays_off_words_that_changed_or_stopped_being_held() {
-        let mut held = word(1_000, "love", 1_000, 1_600);
-        held.voice = Some(VoiceTrack {
-            c: vec![100; 72],
-            l: vec![50; 72],
-        });
-        let old = vec![held];
-        let mut short = vec![word(1_000, "love", 1_000, 1_200)];
-        carry_voice(&old, &mut short);
-        assert!(short[0].voice.is_none());
-        let mut other = vec![word(1_000, "dove", 1_000, 1_600)];
-        carry_voice(&old, &mut other);
-        assert!(other[0].voice.is_none());
-        let mut other_line = vec![word(2_000, "love", 1_000, 1_600)];
-        carry_voice(&old, &mut other_line);
-        assert!(other_line[0].voice.is_none());
     }
 
     #[test]
