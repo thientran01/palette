@@ -44,8 +44,11 @@ export function focusLayout(w: number, h: number): FieldLayout {
 }
 
 /** The cover is sampled this small before it's scaled up: the blur only
- * has to smooth a 16×16 grid, which is what keeps it cheap. */
-export const SAMPLE = 16;
+ * has to smooth a 24×24 grid, which is what keeps it cheap. */
+export const SAMPLE = 24;
+/** Blur radius as a share of the window's long side. Thien picked this
+ * between 3.5% (colors only) and 1.2% (shapes read too clearly). */
+export const BLUR = 0.022;
 /** Saturation boost before dimming: dimming alone turns colors to mud. */
 export const SATURATE = 1.7;
 /** Multiply by this gray: a pure white cover lands at this channel value. */
@@ -151,7 +154,7 @@ export function paintField(
   const padX = Math.max(0, Math.ceil((w - side) / 2 / cell) + 2);
   const padY = Math.max(0, Math.ceil((h - side) / 2 / cell) + 2);
   const big = extendEdges(cover, padX, padY);
-  ctx.filter = `blur(${Math.round(Math.max(w, h) * 0.035)}px) saturate(${SATURATE})`;
+  ctx.filter = `blur(${Math.round(Math.max(w, h) * BLUR)}px) saturate(${SATURATE})`;
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(
     big,

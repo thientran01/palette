@@ -7,7 +7,8 @@
  * machinery. Two type scales: "base" (the 380px expanded view) and "focus"
  * (the fullscreen takeover) — same grammar, bigger clothes.
  */
-import { alignToWindow } from "./lib/fieldAlign";
+import { useIsPresent } from "motion/react";
+import { alignToWindow, type WindowAlign } from "./lib/fieldAlign";
 import { FieldCopies } from "./Soundfield";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -356,6 +357,11 @@ export function useSeatHold(np: NowPlaying | null, verdict: LyricsVerdict): bool
  * (instant), or wheel idle (this timeout — the fallback, not the only path,
  * so it can sit tighter than the old 3500ms). */
 const BROWSE_RESUME_MS = 2000;
+/** How long Focus mode's lyric plane re-places its soundfield copy every
+ * frame after it mounts or its seat starts to leave: the seat's slide and
+ * fade (Focus.tsx seatVariants) are 90–200 ms, with headroom for a busy
+ * main thread at a song change. */
+const SEAT_FOLLOW_MS = 600;
 /** Fraction of the viewport height around the live offset that counts as
  * "back at now": a wheel tick that lands inside this band while moving
  * TOWARD the live line re-latches auto-follow immediately. Toward-only, so
@@ -955,11 +961,23 @@ export function LyricsPanel({
   const viewportRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   // Focus mode's soundfield shows through the opaque plane: tell it where
-  // the plane sits (lib/fieldAlign.ts).
-  useEffect(() => {
+  // the plane sits (lib/fieldAlign.ts), before the first paint, and follow
+  // the room's seat while it slides in and again while it slides out.
+  const alignRef = useRef<WindowAlign | null>(null);
+  const present = useIsPresent();
+  useLayoutEffect(() => {
     if (scale !== "focus" || !viewportRef.current) return;
-    return alignToWindow(viewportRef.current);
+    const align = alignToWindow(viewportRef.current);
+    alignRef.current = align;
+    align.follow(SEAT_FOLLOW_MS);
+    return () => {
+      align.stop();
+      alignRef.current = null;
+    };
   }, [scale]);
+  useLayoutEffect(() => {
+    if (!present) alignRef.current?.follow(SEAT_FOLLOW_MS);
+  }, [present]);
   const fix = useSyncExternalStore(subscribeRetime, getRetime, getRetime);
   const retimeRow = useRetimeRow(lines, leadMs, fix);
   useWordWipe(listRef, lines, idx, leadMs + wordLead.leadMs, karaoke, retimeRow);
