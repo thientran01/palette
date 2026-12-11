@@ -4,6 +4,7 @@ pub mod align;
 mod audio;
 mod credits;
 mod dock;
+mod echora;
 mod focus;
 mod history;
 mod karaoke;
@@ -1456,6 +1457,10 @@ pub fn run() {
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir() {
                 acoustic::configure(dir.join("karaoke-model"));
+            }
+            echora::set_on(settings::get_bool(app.handle(), echora::SETTING, true));
+            if echora::enabled() {
+                log::info!("karaoke: word timing by Echora (PALETTE_ECHORA)");
             }
             // Panic hook: in a release build stderr is discarded, so an
             // uncaught panic (any thread — the media loop, presence watcher,

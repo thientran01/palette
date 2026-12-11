@@ -411,6 +411,8 @@ export default function Prefs() {
   const [startLogin, setStartLogin] = useState(false);
   const [hideFs, setHideFs] = useState(true);
   const [seenIntro, setSeenIntro] = useState(false);
+  const [echoraAvailable, setEchoraAvailable] = useState(false);
+  const [echora, setEchora] = useState(true);
 
   const [spotifyConnected, setSpotifyConnected] = useState(false);
   const [spotifyName, setSpotifyName] = useState<string | null>(null);
@@ -451,6 +453,8 @@ export default function Prefs() {
       setStartLogin(s.start_at_login);
       setHideFs(s.hide_on_fullscreen);
       setSeenIntro(s.seen_intro);
+      setEchoraAvailable(s.echora_available);
+      setEchora(s.karaoke_echora);
       setSpotifyConnected(s.spotify_connected);
       setLastfmKey(s.lastfm_api_key);
       setGeniusToken(s.genius_token);
@@ -682,6 +686,11 @@ export default function Prefs() {
     const next = !reactive;
     setReactive(next);
     commands.setSetting("reactive_separator", next);
+  };
+  const toggleEchora = () => {
+    const next = !echora;
+    setEchora(next);
+    commands.setSetting("karaoke_echora", next);
   };
   const toggleKaraoke = async () => {
     if (syncBusy) return;
@@ -989,6 +998,14 @@ export default function Prefs() {
           <Row label="Karaoke lyrics" desc="Highlight words as they’re sung. Turn off for regular line-by-line lyrics.">
             <Toggle on={karaoke} onClick={() => void toggleKaraoke()} label="Karaoke lyrics" disabled={syncBusy} />
           </Row>
+          {echoraAvailable && (
+            <Row
+              label="Echora word timing"
+              desc="Time words with the Echora model on this PC’s graphics card. Off uses Palette’s built-in timing. Applies from the next song."
+            >
+              <Toggle on={echora} onClick={toggleEchora} label="Echora word timing" disabled={!karaoke} />
+            </Row>
+          )}
           <Row
             label="Audio-reactive separator"
             desc="The waveform that pulses to the music. The only thing that moves on its own."
@@ -1109,6 +1126,8 @@ export default function Prefs() {
       startLogin,
       hideFs,
       seenIntro,
+      echoraAvailable,
+      echora,
       introLabel,
       version,
       confirmClear,

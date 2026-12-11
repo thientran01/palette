@@ -28,7 +28,7 @@ import { IntroBubble } from "./IntroBubble";
 import { WidgetMenu, WIDGET_MENU_W, WIDGET_MENU_H, LINE_ITEMS_H, type LineTarget } from "./WidgetMenu";
 import { hasWordSync } from "./lib/lineFix";
 import { VOCAL_LEAD_MS } from "./lib/lrc";
-import { PlayPauseButton, ProgressBar, Transport, useProgressDom } from "./Transport";
+import { PlayPauseButton, ProgressBar, SkipButton, Transport, useProgressDom } from "./Transport";
 import {
   LyricsPanel,
   lyricsKeyOf,
@@ -2213,38 +2213,42 @@ function App() {
                 </p>
               </MarqueeGroup>
             </div>
-            {/* Scrim + [queue][play/pause], revealed on hover. Absolute over
-                the row so nothing reflows; the gradient lets the artist text
-                fade UNDER the incoming controls. 200px wide with the solid
-                stop at 30%, so the surface fill is fully opaque from 140px
-                in — PAST the queue seat's far edge (136): both buttons sit
-                on solid ground and the ramp (140→200) stays a real fade.
-                Re-derived twice 2026-07-11: the old 76px play/pause seat was
-                computed against a two-bracket cluster (11a's third cluster
-                seat overlapped it by 23px), and the old 180px/45% gradient
-                was tuned for ONE button — its opaque zone ended at 99px,
-                short of the queue seat (quick-review catch). Play/pause ends
-                76px from the shell right edge — 9px before the two-bracket
-                cluster's reach (7 + 28 + 4 + 28 = 67) — and the queue seat
-                sits gap-1 to its left, ending 108px in: the pill has no
-                free corner for QueueSeat (bottom-left IS the album art), so
-                queue joins the grammar the pill already owns, everything in
-                the right-edge reveal, spaced on the cluster's own 4px
-                rhythm. Stops 2px above the bottom so the progress hairline
+            {/* Scrim + [queue][prev][play/pause][next], revealed on hover.
+                Absolute over the row so nothing reflows; the gradient lets
+                the title/artist fade UNDER the incoming controls. Prev/next
+                joined play/pause on 2026-12-11 (Thien reached for the pill
+                to skip and found nothing there): the same SkipButton the
+                card/expanded transports use, flick and track-change slide
+                direction included. 256px wide with the solid stop at 20%,
+                so the surface fill is fully opaque from 205px in — PAST the
+                queue seat's far edge (200): every button sits on solid
+                ground and the ramp (205→256, ending at the art's right
+                edge) stays a real fade. The cost is the title, which hides
+                behind the controls while hovered and is whole at rest.
+                (History: re-derived 2026-07-11 for the queue seat — 200px /
+                30% — and before that 180px / 45% for one button.) Seat
+                math: play/pause's old seat moved one 32px step left so the
+                trio + queue still end 76px from the shell right edge — 9px
+                before the two-bracket cluster's reach (7 + 28 + 4 + 28 =
+                67) — spaced on the cluster's own 4px rhythm (4 × 28 + 3 ×
+                4 = 124, + 76 = 200). The pill has no free corner for
+                QueueSeat (bottom-left IS the album art), so queue joins the
+                grammar the pill already owns, everything in the right-edge
+                reveal. Stops 2px above the bottom so the progress hairline
                 stays lit. Also reveals on keyboard focus
                 (has-[:focus-visible], not focus-within — see ModeCluster;
-                play/pause stays tabbable the whole time, and a mouse click's
-                residual focus must not pin the scrim open, quick-review
-                catch 2026-07-08 / Thien 2026-07-10), and pins open while the
-                pill's queue popover is up — it hosts the control that
-                closes it. */}
+                the buttons stay tabbable the whole time, and a mouse
+                click's residual focus must not pin the scrim open,
+                quick-review catch 2026-07-08 / Thien 2026-07-10), and pins
+                open while the pill's queue popover is up — it hosts the
+                control that closes it. */}
             <div
-              className={`pill-scrim pointer-events-none absolute bottom-0.5 right-0 top-0 flex w-[200px] items-center justify-end gap-1 pr-[76px] opacity-0 transition-opacity duration-2 ease-out-tk group-data-[hot]/widget:pointer-events-auto group-data-[hot]/widget:opacity-100 group-has-[:focus-visible]/widget:pointer-events-auto group-has-[:focus-visible]/widget:opacity-100 ${
+              className={`pill-scrim pointer-events-none absolute bottom-0.5 right-0 top-0 flex w-[256px] items-center justify-end gap-1 pr-[76px] opacity-0 transition-opacity duration-2 ease-out-tk group-data-[hot]/widget:pointer-events-auto group-data-[hot]/widget:opacity-100 group-has-[:focus-visible]/widget:pointer-events-auto group-has-[:focus-visible]/widget:opacity-100 ${
                 queueOpen ? "pointer-events-auto opacity-100" : ""
               }`}
-              style={{ background: "linear-gradient(90deg, transparent, rgb(var(--surface) / 0.96) 30%)" }}
+              style={{ background: "linear-gradient(90deg, transparent, rgb(var(--surface) / 0.96) 20%)" }}
               // Swallow mousedown, same reason as ModeCluster: pointer-events
-              // only turns on for the 180px scrim, but the buttons inside it
+              // only turns on for the 256px scrim, but the buttons inside it
               // don't fill that box — a press that lands on the gradient
               // padding instead of a 28px button would otherwise fall
               // through to the root's onDragStart and move the window.
@@ -2254,7 +2258,9 @@ function App() {
                   (index.css .pill-scrim). */}
               <FieldLayer followKey={corner} />
               <QueueButton open={queueOpen} onToggle={() => setQueueOpen((o) => !o)} />
+              <SkipButton size="sm" dir={-1} />
               <PlayPauseButton size="sm" iconSize={16} playing={playing} />
+              <SkipButton size="sm" dir={1} />
             </div>
             {/* Non-interactive progress hairline — still announced to AT. */}
             <Hairline np={np} />

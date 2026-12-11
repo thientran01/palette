@@ -882,6 +882,9 @@ export interface PrefsSeed {
   lastfm_api_key: string;
   genius_token: string;
   seen_intro: boolean;
+  /** Echora is set up on this PC (echora.rs): show its switch. */
+  echora_available: boolean;
+  karaoke_echora: boolean;
   hotkeys: HotkeyInfo[];
 }
 
@@ -1546,6 +1549,8 @@ export const commands = {
         lastfm_api_key: mockSettings.lastfm_api_key,
         genius_token: mockSettings.genius_token,
         seen_intro: mockSettings.seen_intro,
+        echora_available: false,
+        karaoke_echora: true,
         hotkeys: mockSettings.hotkeys.map((h) => ({ ...h })),
       };
     }
