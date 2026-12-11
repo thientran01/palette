@@ -8,6 +8,10 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Added
+
+- The pill now shows previous and next buttons on either side of play/pause when you hover it, so you can skip a song without switching sizes or using the hotkey.
+
 ## [1.0.17] - 2026-12-09
 
 ### Added
