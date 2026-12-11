@@ -1,7 +1,9 @@
 /*
- * Focus mode's album-art background: the cover itself, blown up past the
- * window and blurred until only its colors are left, then dimmed so the
- * room still reads as a dark room (Thien, 2026-12-11, "A: blurred cover").
+ * Focus mode's album-art background: the cover itself, scaled so all of it
+ * fits the window's height, blurred until only its colors are left, then
+ * dimmed so the room still reads as a dark room (Thien, 2026-12-11, "A:
+ * blurred cover"). It first overshot the window's width, which showed only
+ * the middle slice of the cover; Thien: "it's zoomed in too much".
  *
  * An earlier cut (PR #272's first version) drew a gradient from 2–3
  * picked colors with contour lines and line ribbons; Thien found the lines
@@ -95,6 +97,38 @@ function grainTile(): HTMLCanvasElement {
   return c;
 }
 
+/** How big the cover is drawn, as a multiple of the window's short side:
+ * 1 shows the whole cover top to bottom. */
+export const COVER_SCALE = 1;
+
+/** The cover at SAMPLE×SAMPLE, with its outermost row and column of cells
+ * repeated `padX`/`padY` more times on each side. */
+function extendEdges(cover: CanvasImageSource, padX: number, padY: number): HTMLCanvasElement {
+  const small = document.createElement("canvas");
+  small.width = SAMPLE;
+  small.height = SAMPLE;
+  const sx = small.getContext("2d")!;
+  sx.imageSmoothingQuality = "high";
+  sx.drawImage(cover, 0, 0, SAMPLE, SAMPLE);
+  const c = document.createElement("canvas");
+  c.width = SAMPLE + 2 * padX;
+  c.height = SAMPLE + 2 * padY;
+  const x = c.getContext("2d")!;
+  x.imageSmoothingEnabled = false;
+  const n = SAMPLE;
+  x.drawImage(small, padX, padY);
+  // Sides, then corners, each stretched from the one border row/column.
+  x.drawImage(small, 0, 0, 1, n, 0, padY, padX, n);
+  x.drawImage(small, n - 1, 0, 1, n, padX + n, padY, padX, n);
+  x.drawImage(small, 0, 0, n, 1, padX, 0, n, padY);
+  x.drawImage(small, 0, n - 1, n, 1, padX, padY + n, n, padY);
+  x.drawImage(small, 0, 0, 1, 1, 0, 0, padX, padY);
+  x.drawImage(small, n - 1, 0, 1, 1, padX + n, 0, padX, padY);
+  x.drawImage(small, 0, n - 1, 1, 1, 0, padY + n, padX, padY);
+  x.drawImage(small, n - 1, n - 1, 1, 1, padX + n, padY + n, padX, padY);
+  return c;
+}
+
 /** Paint the field onto a canvas already sized to `l` × `dpr`. */
 export function paintField(
   ctx: CanvasRenderingContext2D,
@@ -109,17 +143,23 @@ export function paintField(
   ctx.fillStyle = rgba(surface, 1);
   ctx.fillRect(0, 0, w, h);
 
-  // The cover, tiny, then blown up past the window's long side and blurred.
-  const small = document.createElement("canvas");
-  small.width = SAMPLE;
-  small.height = SAMPLE;
-  const sx = small.getContext("2d")!;
-  sx.imageSmoothingQuality = "high";
-  sx.drawImage(cover, 0, 0, SAMPLE, SAMPLE);
-  const side = Math.max(w, h) * 1.15;
+  // The cover, tiny, then scaled up so the whole of it fits the window's
+  // short side, and blurred. Past the cover's own edges its border colors
+  // carry on out to the window's sides, so a wide window has no seam.
+  const side = Math.min(w, h) * COVER_SCALE;
+  const cell = side / SAMPLE;
+  const padX = Math.max(0, Math.ceil((w - side) / 2 / cell) + 2);
+  const padY = Math.max(0, Math.ceil((h - side) / 2 / cell) + 2);
+  const big = extendEdges(cover, padX, padY);
   ctx.filter = `blur(${Math.round(Math.max(w, h) * 0.035)}px) saturate(${SATURATE})`;
   ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(small, (w - side) / 2, (h - side) / 2, side, side);
+  ctx.drawImage(
+    big,
+    (w - side) / 2 - padX * cell,
+    (h - side) / 2 - padY * cell,
+    side + 2 * padX * cell,
+    side + 2 * padY * cell,
+  );
   ctx.filter = "none";
 
   // Dim: multiply first, so a white cover still makes a dark room, then

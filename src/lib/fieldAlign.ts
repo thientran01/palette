@@ -28,12 +28,21 @@ export function alignToWindow(el: HTMLElement): () => void {
     el.style.setProperty("--py", `${y}px`);
     el.style.setProperty("--pb", `${window.innerHeight - y - el.offsetHeight}px`);
   };
+  // The plane is overflow-hidden and places its lines with transforms, so
+  // it never scrolls on purpose. The browser can still scroll it (a click or
+  // focus bringing a line into view), and then the copies inside it ride up
+  // and leave a bare box under the lyrics. Put it straight back.
+  const unscroll = () => {
+    if (el.scrollTop || el.scrollLeft) el.scrollTo(0, 0);
+  };
+  el.addEventListener("scroll", unscroll);
   place();
   const ro = new ResizeObserver(place);
   ro.observe(el);
   window.addEventListener("resize", place);
   return () => {
     ro.disconnect();
+    el.removeEventListener("scroll", unscroll);
     window.removeEventListener("resize", place);
   };
 }
