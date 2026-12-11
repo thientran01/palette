@@ -8,6 +8,11 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Fixed
+
+- Album covers no longer get stuck on the music note or on the previous song's cover. Palette always read the cover fine, but the update that carried it could get lost on the way to the player window, and when it did, nothing asked again for the rest of the song. Now the player asks again for a few seconds when a cover doesn't arrive, any update for a song brings its newest cover, and a song that comes back (skipping back, or Spotify flickering between songs) never reuses its old cover's slot.
+- A cover the player attaches late is picked up. Palette used to stop looking 10 seconds into a song, and a song that started with no cover at all was never looked at again unless the player announced it. It now checks again at 20 and 60 seconds and whenever the player reports a change, which also replaces a previous song's cover that stuck around.
+
 ## [1.0.17] - 2026-12-09
 
 ### Added
