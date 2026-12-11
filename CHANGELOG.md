@@ -8,6 +8,10 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Fixed
+
+- The five-dot countdown now shows in long instrumental stretches in the middle of a song, not only where the lyrics mark a pause. Most lyrics don't mark one, so a solo or dance break kept the last line lit with no dots. Where a song has word timing, Palette sees where the singer stops and starts again and counts down in between (for example, 1:19 to 1:34 in SOOJIN's "Summer Daze"). The dots also wait for a last word that runs past the lyrics' marked pause.
+
 ## [1.0.17] - 2026-12-09
 
 ### Added
