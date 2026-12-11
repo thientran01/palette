@@ -206,3 +206,75 @@ export function paintField(
   ctx.fillStyle = ctx.createPattern(grainTile(), "repeat") ?? "transparent";
   ctx.fillRect(0, 0, w, h);
 }
+
+/*
+ * The widget's color wash (pill, card and expanded): the same cover, the
+ * same dimming budget, but blurred until only its color is left, so the
+ * player reads as taking its color from the cover rather than showing it
+ * (Thien, 2026-12-11, "just the color"). It's painted for the whole
+ * never-resizing window with the cover centered on the shell's box for the
+ * current mode, so every copy (the shell's own and the expanded lyric
+ * plane's) lines up by window position, like the Focus room's.
+ */
+
+/** A box inside the window, in CSS px. */
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** The cover is sampled to a WASH_SAMPLE grid: four cells a side is enough
+ * for where the colors sit, and nothing finer survives the blur. */
+export const WASH_SAMPLE = 4;
+/** Drawn this much bigger than the box's long side, centered on the box. */
+export const WASH_SCALE = 1.1;
+/** Blur radius as a share of the drawn cover's side. */
+export const WASH_BLUR = 0.25;
+/** The wash has no detail, so it's painted at 1/8 size and scaled up by
+ * the image: a tiny image decodes at once and costs nothing to keep. */
+export const WASH_RES = 1 / 8;
+
+/** Where the cover is drawn for a box: its side and top-left. */
+export function washRect(box: Box): { x: number; y: number; side: number } {
+  const side = Math.max(box.w, box.h) * WASH_SCALE;
+  return { x: box.x + (box.w - side) / 2, y: box.y + (box.h - side) / 2, side };
+}
+
+/** Paint the wash onto a canvas sized to (w, h) × WASH_RES. */
+export function paintWash(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  box: Box,
+  cover: CanvasImageSource,
+  surface: Rgb,
+): void {
+  const k = WASH_RES;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = rgba(surface, 1);
+  ctx.fillRect(0, 0, w * k, h * k);
+
+  const small = document.createElement("canvas");
+  small.width = WASH_SAMPLE;
+  small.height = WASH_SAMPLE;
+  const sx = small.getContext("2d")!;
+  sx.imageSmoothingQuality = "high";
+  sx.drawImage(cover, 0, 0, WASH_SAMPLE, WASH_SAMPLE);
+
+  const r = washRect(box);
+  // Filter lengths are in canvas pixels, so the radius is scaled by hand.
+  ctx.filter = `blur(${Math.max(1, Math.round(r.side * WASH_BLUR * k))}px) saturate(${SATURATE})`;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(small, r.x * k, r.y * k, r.side * k, r.side * k);
+  ctx.filter = "none";
+
+  ctx.globalCompositeOperation = "multiply";
+  ctx.fillStyle = `rgb(${DIM},${DIM},${DIM})`;
+  ctx.fillRect(0, 0, w * k, h * k);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = rgba(surface, SURFACE_MIX);
+  ctx.fillRect(0, 0, w * k, h * k);
+}

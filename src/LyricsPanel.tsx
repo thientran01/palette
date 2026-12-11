@@ -960,13 +960,14 @@ export function LyricsPanel({
   }, [wordLead.nudges, wordLead.leadMs]);
   const viewportRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  // Focus mode's soundfield shows through the opaque plane: tell it where
-  // the plane sits (lib/fieldAlign.ts), before the first paint, and follow
-  // the room's seat while it slides in and again while it slides out.
+  // The cover's field shows through the opaque plane (Focus mode's room and
+  // the widget's color wash in expanded; with no field the copies render
+  // nothing): tell it where the plane sits (lib/fieldAlign.ts), before the
+  // first paint, and follow it while its seat slides in and out.
   const alignRef = useRef<WindowAlign | null>(null);
   const present = useIsPresent();
   useLayoutEffect(() => {
-    if (scale !== "focus" || !viewportRef.current) return;
+    if (!viewportRef.current) return;
     const align = alignToWindow(viewportRef.current);
     alignRef.current = align;
     align.follow(SEAT_FOLLOW_MS);
@@ -974,7 +975,7 @@ export function LyricsPanel({
       align.stop();
       alignRef.current = null;
     };
-  }, [scale]);
+  }, []);
   useLayoutEffect(() => {
     if (!present) alignRef.current?.follow(SEAT_FOLLOW_MS);
   }, [present]);
@@ -1277,7 +1278,7 @@ export function LyricsPanel({
       aria-label="Lyrics"
     >
       {/* Focus mode's soundfield, under the lines (Soundfield.tsx). */}
-      {scale === "focus" && <FieldCopies />}
+      <FieldCopies />
       <div
         ref={listRef}
         onClick={(e) => {
@@ -1365,13 +1366,13 @@ export function LyricsPanel({
         aria-hidden
         className={`lyric-edge-top pointer-events-none absolute inset-x-0 top-0 bg-linear-to-b from-surface to-surface/0 ${SCALE[scale].fade}`}
       >
-        {scale === "focus" && <FieldCopies />}
+        <FieldCopies />
       </div>
       <div
         aria-hidden
         className={`lyric-edge-bottom pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-surface to-surface/0 ${SCALE[scale].fade}`}
       >
-        {scale === "focus" && <FieldCopies />}
+        <FieldCopies />
       </div>
       {/* Word-lead caption: the one piece of feedback the nudge hotkeys
        * give. Same chip grammar AND the same per-scale top seat as the

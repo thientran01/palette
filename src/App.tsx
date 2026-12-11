@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import type { MorphName } from "./icons/geometry";
@@ -46,6 +46,7 @@ import { trackIdOf } from "./lib/trackId";
 import { initReactive } from "./lib/reactive";
 import { domColdPressDeps, routeColdPress } from "./lib/coldPress";
 import { MODE_SIZES, WINDOW_MAX, type Mode } from "./lib/sizes";
+import { FieldLayer, Soundfield } from "./Soundfield";
 import { DUR, EASE, SLIDE_REST, slideX } from "./lib/tokens";
 import {
   armSuppression,
@@ -1123,7 +1124,7 @@ function ExpandedView({
             directional motion — dx 0 degrades it to the plain crossfade). */}
         <div
           inert={active !== "lyrics"}
-          className={`absolute inset-0 bg-surface ${layer(active === "lyrics")}`}
+          className={`wash-clear absolute inset-0 bg-surface ${layer(active === "lyrics")}`}
         >
           <AnimatePresence initial={false} custom={contentDx}>
             {lyricsLive && (
@@ -1179,7 +1180,7 @@ function ExpandedView({
             horizon's equidistant rule at widget scale). */}
         <div
           inert={active !== "album"}
-          className={`absolute inset-0 flex flex-col items-center bg-surface pt-8 ${layer(active === "album")}`}
+          className={`wash-clear absolute inset-0 flex flex-col items-center bg-surface pt-8 ${layer(active === "album")}`}
         >
           {/* Epoch-keyed identity block — cover + metadata slide as ONE plane
               on a track change (KEPT on Thien's live verdict 2026-07-23 —
@@ -1305,7 +1306,7 @@ function ExpandedView({
         <div
           inert={active !== "queue"}
           onMouseDown={(e) => e.stopPropagation()}
-          className={`absolute inset-0 flex flex-col bg-surface pt-[52px] ${layer(active === "queue")}`}
+          className={`wash-clear absolute inset-0 flex flex-col bg-surface pt-[52px] ${layer(active === "queue")}`}
         >
           {/* -mx-2 cancels the rows'/labels' px-2, seating the row thumbs and
               section labels on the header art's left line — one vertical
@@ -1684,6 +1685,20 @@ function App() {
   // state and are NOT persisted — override semantics mean every launch reopens
   // at the default, not wherever it was last left.
   const [mode, setMode] = useState<Mode>(readLaunchMode);
+  // Where the shell sits in the window for this mode: the color wash
+  // centers the cover on it (Soundfield.tsx).
+  const washBox = useMemo(() => {
+    const w = MODE_SIZES[mode][0] - SHELL_GUTTER_PX;
+    const h = MODE_SIZES[mode][1] - SHELL_GUTTER_PX;
+    const inset = SHELL_GUTTER_PX / 2;
+    return {
+      // The window never resizes (WINDOW_MAX); its own size is the truth.
+      x: corner.endsWith("left") ? inset : window.innerWidth - inset - w,
+      y: corner.startsWith("top") ? inset : window.innerHeight - inset - h,
+      w,
+      h,
+    };
+  }, [mode, corner]);
   // The idle pill has no queue seat (its toggle rides the playing pill's
   // scrim), so a queue bit carried down the ladder from card would leave a
   // popover with nothing to close it, or pop one open when a song starts.
@@ -2117,6 +2132,9 @@ function App() {
           on an opaque text plane (index.css .text-plane) so their text gets
           ClearType in the transparent window. */}
       <div className="text-plane absolute inset-0">
+      {/* The cover's color wash, under every mode's content (Soundfield.tsx,
+          lib/soundfield.ts paintWash). */}
+      <Soundfield artUrl={shownArt} box={washBox} followKey={`${mode}|${corner}`} />
       <AnimatePresence>
         <motion.div key={mode} {...morph} className="absolute inset-0">
         <ModeContent mode={mode} corner={corner}>
@@ -2221,7 +2239,7 @@ function App() {
                 pill's queue popover is up — it hosts the control that
                 closes it. */}
             <div
-              className={`pointer-events-none absolute bottom-0.5 right-0 top-0 flex w-[200px] items-center justify-end gap-1 pr-[76px] opacity-0 transition-opacity duration-2 ease-out-tk group-data-[hot]/widget:pointer-events-auto group-data-[hot]/widget:opacity-100 group-has-[:focus-visible]/widget:pointer-events-auto group-has-[:focus-visible]/widget:opacity-100 ${
+              className={`pill-scrim pointer-events-none absolute bottom-0.5 right-0 top-0 flex w-[200px] items-center justify-end gap-1 pr-[76px] opacity-0 transition-opacity duration-2 ease-out-tk group-data-[hot]/widget:pointer-events-auto group-data-[hot]/widget:opacity-100 group-has-[:focus-visible]/widget:pointer-events-auto group-has-[:focus-visible]/widget:opacity-100 ${
                 queueOpen ? "pointer-events-auto opacity-100" : ""
               }`}
               style={{ background: "linear-gradient(90deg, transparent, rgb(var(--surface) / 0.96) 30%)" }}
@@ -2232,6 +2250,9 @@ function App() {
               // through to the root's onDragStart and move the window.
               onMouseDown={(e) => e.stopPropagation()}
             >
+              {/* Over the color wash the scrim is a masked copy of it
+                  (index.css .pill-scrim). */}
+              <FieldLayer followKey={corner} />
               <QueueButton open={queueOpen} onToggle={() => setQueueOpen((o) => !o)} />
               <PlayPauseButton size="sm" iconSize={16} playing={playing} />
             </div>
