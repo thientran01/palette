@@ -48,7 +48,7 @@ export function contrast(rgb1: [number, number, number], rgb2: [number, number, 
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-export function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   const rn = r / 255;
   const gn = g / 255;
   const bn = b / 255;
@@ -65,7 +65,7 @@ export function rgbToHsl(r: number, g: number, b: number): [number, number, numb
   return [h, s, l];
 }
 
-export function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   if (s === 0) {
     const v = Math.round(l * 255);
     return [v, v, v];
@@ -181,106 +181,6 @@ export function extractAccent(url: string): Promise<string | null> {
       const [h, s, l] = rgbToHsl(toneR / opaque, toneG / opaque, toneB / opaque);
       const toned = hslToRgb(h, Math.min(s, TONE_MAX_SATURATION), l);
       resolve(ensureContrast(toned, currentSurface()).join(" "));
-    };
-    img.onerror = () => resolve(null);
-    img.src = url;
-  });
-}
-
-export type Rgb = [number, number, number];
-
-/** The cover's colors for Focus mode's soundfield background
- * (src/lib/soundfield.ts): its overall tone, plus up to three distinct
- * vibrant hues, strongest first. `hues` is empty for a neutral cover. */
-export interface Swatches {
-  tone: Rgb;
-  hues: Rgb[];
-}
-
-/** A secondary hue must carry this share of the strongest hue's vibrancy
- * (and at least MIN_SECONDARY_SCORE) to join the swatches — enough mass to be
- * a color the eye actually finds in the cover, not a speckle. */
-const SECONDARY_SHARE = 0.12;
-const MIN_SECONDARY_SCORE = 2;
-/** The strongest hue needs half the accent's floor: a background tint can
- * follow a cover that's only gently colored, where a loud accent shouldn't. */
-const MIN_PRIMARY_SCORE = MIN_VIBRANT_SCORE / 2;
-/** Picked hues sit at least this many 30° buckets apart, so the swatches
- * are different colors and not three shades of one. */
-const MIN_BUCKET_GAP = 2;
-
-/** Same vibrancy scoring as extractAccent, kept separate because the accent
- * has its own tuned gate and contrast rule. Pure, for tests. */
-export function swatchesFromPixels(data: ArrayLike<number>): Swatches | null {
-  const buckets = Array.from({ length: HUE_BUCKETS }, (_, i) => ({ i, score: 0, r: 0, g: 0, b: 0 }));
-  let toneR = 0;
-  let toneG = 0;
-  let toneB = 0;
-  let opaque = 0;
-  for (let i = 0; i + 3 < data.length; i += 4) {
-    const r = data[i];
-    const g = data[i + 1];
-    const b = data[i + 2];
-    if (data[i + 3] < 200) continue;
-    opaque++;
-    toneR += r;
-    toneG += g;
-    toneB += b;
-    const [h, s, l] = rgbToHsl(r, g, b);
-    const score = s * s * (1 - Math.abs(l - 0.5) * 2);
-    if (score <= 0.02) continue;
-    const bucket = buckets[Math.min(Math.floor(h * HUE_BUCKETS), HUE_BUCKETS - 1)];
-    bucket.score += score;
-    bucket.r += r * score;
-    bucket.g += g * score;
-    bucket.b += b * score;
-  }
-  if (opaque === 0 || opaque < (data.length / 4) * MIN_OPAQUE_FRACTION) return null;
-  const tone: Rgb = [
-    Math.round(toneR / opaque),
-    Math.round(toneG / opaque),
-    Math.round(toneB / opaque),
-  ];
-  const ranked = [...buckets].sort((a, b) => b.score - a.score);
-  const picked: typeof buckets = [];
-  const top = ranked[0];
-  if (top.score >= MIN_PRIMARY_SCORE) {
-    const floor = Math.max(MIN_SECONDARY_SCORE, top.score * SECONDARY_SHARE);
-    for (const b of ranked) {
-      if (picked.length === 3) break;
-      if (picked.length > 0 && b.score < floor) break;
-      const gap = (a: number) => {
-        const d = Math.abs(a - b.i);
-        return Math.min(d, HUE_BUCKETS - d);
-      };
-      if (picked.every((p) => gap(p.i) >= MIN_BUCKET_GAP)) picked.push(b);
-    }
-  }
-  const hues = picked.map(
-    (b): Rgb => [Math.round(b.r / b.score), Math.round(b.g / b.score), Math.round(b.b / b.score)],
-  );
-  return { tone, hues };
-}
-
-/** Decode a cover and read its swatches; null when it can't be read. */
-export function extractSwatches(url: string): Promise<Swatches | null> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement("canvas");
-      canvas.width = SAMPLE;
-      canvas.height = SAMPLE;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (!ctx) {
-        resolve(null);
-        return;
-      }
-      try {
-        ctx.drawImage(img, 0, 0, SAMPLE, SAMPLE);
-        resolve(swatchesFromPixels(ctx.getImageData(0, 0, SAMPLE, SAMPLE).data));
-      } catch {
-        resolve(null);
-      }
     };
     img.onerror = () => resolve(null);
     img.src = url;

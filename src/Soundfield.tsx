@@ -1,7 +1,7 @@
 /*
- * Focus mode's cover-colored soundfield background (lib/soundfield.ts has
- * the look and the reasoning). This component turns a cover into one still
- * image and hangs it behind the room:
+ * Focus mode's album-art background (lib/soundfield.ts has the look and
+ * the reasoning). This component turns a cover into one still image and
+ * hangs it behind the room:
  *
  * - Painted once per cover on a canvas that never enters the page, then
  *   handed over as an image. Not a live canvas behind the room: a canvas is
@@ -23,8 +23,7 @@
  * - The light theme gets no field: its ink is dark, and the field is dark.
  */
 import { useEffect, useRef } from "react";
-import { extractSwatches, type Rgb, type Swatches } from "./lib/palette";
-import { fieldColors, focusLayout, paintField, seedOf } from "./lib/soundfield";
+import { focusLayout, paintField, type Rgb } from "./lib/soundfield";
 import { isWindowShown, onWindowShown } from "./lib/windowShown";
 import { DUR } from "./lib/tokens";
 
@@ -44,15 +43,27 @@ function readSurface(): Rgb {
 
 const isLight = ([r, g, b]: Rgb) => (r + g + b) / 3 > 128;
 
+/** Decode a cover (null if it can't be read). */
+async function loadCover(url: string): Promise<HTMLImageElement | null> {
+  const img = new Image();
+  img.src = url;
+  try {
+    await img.decode();
+    return img.naturalWidth > 0 ? img : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Paint a field and return it as a decoded object URL (null on failure). */
-async function fieldImage(sw: Swatches, surface: Rgb, w: number, h: number): Promise<string | null> {
+async function fieldImage(cover: HTMLImageElement, surface: Rgb, w: number, h: number): Promise<string | null> {
   const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
   const c = document.createElement("canvas");
   c.width = Math.max(1, Math.round(w * dpr));
   c.height = Math.max(1, Math.round(h * dpr));
   const ctx = c.getContext("2d", { alpha: false });
   if (!ctx) return null;
-  paintField(ctx, focusLayout(w, h), fieldColors(sw, surface), surface, seedOf(sw), dpr);
+  paintField(ctx, focusLayout(w, h), cover, surface, dpr);
   // JPEG: the grain makes a PNG several MB and slow to encode, and WebP
   // encodes no faster. toBlob encodes in the page's idle time, so it never
   // holds up a frame; the field just lands a beat after the cover.
@@ -95,7 +106,7 @@ export function Soundfield({ artUrl }: { artUrl: string | null }) {
     const urls: (string | null)[] = [null, null];
     const mountedAt = performance.now();
     let front = -1;
-    let swatches: Swatches | null = null;
+    let cover: HTMLImageElement | null = null;
     let dirty = false;
     let fadeTimer = 0;
     let resizeTimer = 0;
@@ -164,12 +175,12 @@ export function Soundfield({ artUrl }: { artUrl: string | null }) {
       }
       dirty = false;
       const surface = readSurface();
-      if (!swatches || isLight(surface)) {
+      if (!cover || isLight(surface)) {
         hide();
         return;
       }
       const token = ++job;
-      void fieldImage(swatches, surface, el.clientWidth, el.clientHeight).then((url) => {
+      void fieldImage(cover, surface, el.clientWidth, el.clientHeight).then((url) => {
         if (token !== job) {
           if (url) URL.revokeObjectURL(url);
           return;
@@ -183,13 +194,13 @@ export function Soundfield({ artUrl }: { artUrl: string | null }) {
     setArt.current = (url) => {
       const token = ++artToken;
       if (!url) {
-        swatches = null;
+        cover = null;
         render(true);
         return;
       }
-      void extractSwatches(url).then((sw) => {
+      void loadCover(url).then((img) => {
         if (token !== artToken) return;
-        swatches = sw;
+        cover = img;
         render(true);
       });
     };
