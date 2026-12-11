@@ -11,9 +11,9 @@
  * - The lyric column sits on an opaque text plane (for ClearType) that
  *   would hide the field, so it paints copies of it (<FieldCopies />,
  *   placed by lib/fieldAlign.ts), and so do its edge fades.
- * - Every copy, the room's own two included, reads the same CSS variables
- *   on <html> (two image slots, each with an on/off and a stacking order;
- *   index.css .sf-copy). A new cover fills the idle slot and turns it on;
+ * - Every copy, the room's own two included, shows one of two image slots
+ *   and reads that slot's on/off and stacking order from CSS variables on
+ *   <html> (index.css .sf-copy). A new cover fills the idle slot and turns it on;
  *   all copies cross-fade in the same style pass, so the plane never shows
  *   as a box mid-swap. The old slot is cleared after.
  * - Nothing paints while the window is hidden (a warm focus window mounts
@@ -22,7 +22,7 @@
  * - A resize, a theme flip or "True black" repaints in place, no fade.
  * - The light theme gets no field: its ink is dark, and the field is dark.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { focusLayout, paintField, type Rgb } from "./lib/soundfield";
 import { isWindowShown, onWindowShown } from "./lib/windowShown";
 import { DUR } from "./lib/tokens";
@@ -84,13 +84,36 @@ async function fieldImage(cover: HTMLImageElement, surface: Rgb, w: number, h: n
   return url;
 }
 
+/** The two slots' current images, shared by every FieldCopies. */
+let slots: readonly [string | null, string | null] = [null, null];
+const slotSubs = new Set<() => void>();
+function setSlot(i: number, url: string | null): void {
+  slots = i === 0 ? [url, slots[1]] : [slots[0], url];
+  for (const cb of slotSubs) cb();
+}
+function subscribeSlots(cb: () => void): () => void {
+  slotSubs.add(cb);
+  return () => {
+    slotSubs.delete(cb);
+  };
+}
+const getSlots = () => slots;
+
 /** The two image slots, for a surface that must show the field through an
- * opaque backing (the lyric plane and its edge fades). */
+ * opaque backing (the lyric plane and its edge fades), and for the room.
+ *
+ * Images, not CSS backgrounds, for `decoding="sync"`: the lyric plane is
+ * built fresh on every skip, and Chromium's compositor decodes a big
+ * background image on its own time and paints the layer without it until
+ * then. On Thien's PC that left the plane a flat dark box behind the new
+ * lyrics on every song change (2026-12-11). A sync image is decoded as the
+ * layer is drawn, so it never shows without its picture. */
 export function FieldCopies() {
+  const [a, b] = useSyncExternalStore(subscribeSlots, getSlots, getSlots);
   return (
     <>
-      <div aria-hidden className="sf-copy" data-sf="0" />
-      <div aria-hidden className="sf-copy" data-sf="1" />
+      {a && <img aria-hidden alt="" draggable={false} decoding="sync" className="sf-copy" data-sf="0" src={a} />}
+      {b && <img aria-hidden alt="" draggable={false} decoding="sync" className="sf-copy" data-sf="1" src={b} />}
     </>
   );
 }
@@ -116,8 +139,7 @@ export function Soundfield({ artUrl }: { artUrl: string | null }) {
     const setImage = (i: number, url: string | null) => {
       const old = urls[i];
       urls[i] = url;
-      if (url) root.style.setProperty(`--sf${i}`, `url("${url}")`);
-      else root.style.removeProperty(`--sf${i}`);
+      setSlot(i, url);
       if (old && old !== url) URL.revokeObjectURL(old);
     };
     const setOn = (i: number, on: boolean) => root.style.setProperty(`--sf${i}-on`, on ? "1" : "0");
