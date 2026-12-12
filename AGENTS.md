@@ -21,7 +21,7 @@ Before opening a PR, run what CI runs: `npm run build`, `npm test`, and `cargo t
 
 ## Design
 
-Chrome is neutral. Album-art color is an accent only and never colors text or chrome. The exceptions are the cover-colored backgrounds in `src/Soundfield.tsx`: Focus mode's blurred cover and the widget's art bleed (the cover blurred out from behind the album art, fading into the surface). Both are painted from the cover, stay still, and are dimmed so text keeps its contrast. No glow. Nothing moves ambiently except the waveform bars and the resting pulse. Use the `EASE`/`DUR` tokens.
+Chrome is neutral. Album-art color is an accent only and never colors text or chrome. The exceptions are the cover-colored backgrounds in `src/Soundfield.tsx`: Focus mode's blurred cover and the widget's tinted surface (the surface with a little of the song's accent mixed in). Both are painted from the cover, stay still, and are dimmed so text keeps its contrast. No glow. Nothing moves ambiently except the waveform bars and the resting pulse. Use the `EASE`/`DUR` tokens.
 
 Already tried and rejected, so don't re-propose them: idle-driven behaviors, snapping to corners or to a nearby edge (only the off-screen clamp remains), waveform animation on track change, and a badge for the controlled app.
 

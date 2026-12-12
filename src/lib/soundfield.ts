@@ -208,9 +208,10 @@ export function paintField(
 }
 
 /*
- * The widget's background (pill, card and expanded). Two looks live here;
- * WASH_LOOK picks one. The art bleed (paintBleed, below) is on: Thien asked
- * to see it after the two-tone gradient (2026-12-12, "can i see 1").
+ * The widget's background (pill, card and expanded). Three looks live
+ * here; WASH_LOOK picks one. Thien is comparing them on his PC
+ * (2026-12-12): the two-tone gradient, the art bleed (paintBleed) and the
+ * tinted surface (paintTint).
  *
  * The two-tone gradient is not a picture. It runs corner to corner across the player, from the
  * cover's overall color (saturated a little so it doesn't go muddy) to the
@@ -237,8 +238,12 @@ export interface Box {
 
 /** Which look the widget wears. "bleed": the cover spills out from behind
  * the album art and fades into the surface (option 1, 2026-12-12, "can i
- * see 1"). "twotone": the gradient below (option 2). */
-export const WASH_LOOK: "bleed" | "twotone" = "bleed";
+ * see 1"). "twotone": the gradient below (option 2). "tint": the plain
+ * surface nudged toward the song's accent, one flat color (option 3, "can
+ * i see 3"). */
+export const WASH_LOOK: "bleed" | "twotone" | "tint" = "tint";
+/** How much of the accent the tinted surface takes. */
+export const TINT_MIX = 0.16;
 
 /** The house accent (index.css --accent) for covers with none. */
 export const RESTING_ACCENT: Rgb = [168, 140, 250];
@@ -388,6 +393,25 @@ function paintBleed(
   ctx.drawImage(layer, 0, 0);
 }
 
+/** The tinted surface: the player's own surface with a little of the song's
+ * accent mixed in, flat, so the chrome takes the song's color without any
+ * picture or shape. */
+function paintTint(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  accent: Rgb | null,
+  surface: Rgb,
+  k: number,
+): void {
+  const a = accent ?? RESTING_ACCENT;
+  const t = surface.map((v, i) => Math.round(v * (1 - TINT_MIX) + a[i] * TINT_MIX)) as Rgb;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = rgba(t, 1);
+  ctx.fillRect(0, 0, w * k, h * k);
+}
+
 /** Paint the widget's background onto a canvas sized to (w, h) × `k`
  * (device pixels), in the look WASH_LOOK names. */
 export function paintWash(
@@ -401,5 +425,6 @@ export function paintWash(
   k: number,
 ): void {
   if (WASH_LOOK === "bleed") paintBleed(ctx, w, h, box, cover, surface, k);
+  else if (WASH_LOOK === "tint") paintTint(ctx, w, h, accent, surface, k);
   else paintTwoTone(ctx, w, h, box, cover, accent, surface, k);
 }
