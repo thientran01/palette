@@ -34,6 +34,15 @@ const FADE_MS = DUR[4];
  * instead of fading in on top of it. */
 const ARRIVAL_MS = 150;
 const MAX_DPR = 2;
+/** How long the field holds the last cover when the cover goes missing.
+ * On a skip the cover is briefly unknown (the new song's art is still being
+ * read), and fading the field out then meant the lyric plane, rebuilt for
+ * the new song at that moment, mounted its copies already at "off" while
+ * the room's own copies were still fading: a flat dark box behind the new
+ * lyrics on every song change (Thien, 2026-12-11). Holding the old field
+ * until the new cover arrives cross-fades straight from one to the other;
+ * a song with truly no cover fades out after this. */
+const NO_ART_HOLD_MS = 6000;
 
 function readSurface(): Rgb {
   const raw = getComputedStyle(document.documentElement).getPropertyValue("--surface").trim();
@@ -213,11 +222,18 @@ export function Soundfield({ artUrl }: { artUrl: string | null }) {
     };
 
     let artToken = 0;
+    let holdTimer = 0;
     setArt.current = (url) => {
       const token = ++artToken;
+      window.clearTimeout(holdTimer);
       if (!url) {
-        cover = null;
-        render(true);
+        // Hold the last field through a song change's cover gap (see
+        // NO_ART_HOLD_MS) and only fade out if no cover turns up.
+        holdTimer = window.setTimeout(() => {
+          if (token !== artToken) return;
+          cover = null;
+          render(true);
+        }, NO_ART_HOLD_MS);
         return;
       }
       void loadCover(url).then((img) => {
@@ -248,6 +264,7 @@ export function Soundfield({ artUrl }: { artUrl: string | null }) {
     return () => {
       job++;
       artToken++;
+      window.clearTimeout(holdTimer);
       setArt.current = () => {};
       offShown();
       ro.disconnect();
