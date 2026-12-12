@@ -211,10 +211,11 @@ pub struct Dock {
     /// show path calls notify_shown, waking it within a frame so the
     /// click-through state is correct before the first click can land. The
     /// wake can beat the show itself (see HIT_SHOW_LAND_MS), so the watcher
-    /// polls until the window is visible rather than parking again. The bool is the wake flag guarding against
-    /// a lost wakeup (a show landing between the watcher's visibility check
-    /// and its park); the Condvar's timeout is a safety net so a missed
-    /// signal degrades to a slow re-check, never a wedge.
+    /// polls until the window is visible rather than parking again. The bool
+    /// is the wake flag guarding against a lost wakeup (a show landing
+    /// between the watcher's visibility check and its park); the Condvar's
+    /// timeout is a safety net so a missed signal degrades to a slow
+    /// re-check, never a wedge.
     show_signal: (Mutex<bool>, Condvar),
 }
 
@@ -1088,9 +1089,10 @@ pub fn spawn_hit_watcher(window: WebviewWindow) {
                         std::thread::sleep(Duration::from_millis(HIT_NEAR_MS));
                         continue;
                     }
-                    if show_landing_until.take().is_some() {
-                        log::warn!("hit-watch: a signalled show never landed, parking again");
-                    }
+                    // Deadline passed with no show: a show that was hidden
+                    // again at once (a double tap), or a wake flag left over
+                    // from one. Nothing to wait for, so park.
+                    show_landing_until = None;
                     // Park until a show wakes us (or the safety timeout). Re-check
                     // visibility under the lock so a show that landed between the
                     // check above and here isn't waited past (lost-wakeup guard);
