@@ -141,6 +141,64 @@ html[data-opaque] {
   background-color: rgb(var(--surface));
 }
 
+/* Focus mode's soundfield (Soundfield.tsx). Every copy of the field, the
+ * room's own and those inside the lyric column's opaque text plane and its
+ * edge fades, is an <img decoding="sync"> of one of two slots, and reads
+ * that slot's --sfN-on (0/1) and --sfN-z (which slot is on top) off <html>.
+ * One variable change cross-fades all of them together, so the plane never
+ * shows as a box. (They were CSS backgrounds; a fresh plane on every skip
+ * then sat blank until the compositor decoded the image on its own time.)
+ * Copies inside the plane sit at negative z, under the lines; the plane
+ * keeps its opaque --surface behind them, so the lyrics keep ClearType.
+ * lib/fieldAlign.ts sets --px/--py/--pb on the plane (its place in the
+ * window), which lines each copy up with the room; the room's own copies
+ * leave them unset and sit at 0 0. */
+.sf-copy {
+  position: absolute;
+  left: calc(-1 * var(--px, 0px));
+  top: calc(-1 * var(--py, 0px));
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity var(--transition-duration-4) var(--ease-in-out-tk);
+}
+.sf-copy[data-sf="0"] {
+  opacity: var(--sf0-on, 0);
+  z-index: var(--sf0-z, -2);
+}
+.sf-copy[data-sf="1"] {
+  opacity: var(--sf1-on, 0);
+  z-index: var(--sf1-z, -2);
+}
+.lyric-edge-bottom .sf-copy {
+  top: auto;
+  bottom: calc(-1 * var(--pb, 0px));
+}
+:root[data-sf-instant] .sf-copy {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sf-copy {
+    transition: none;
+  }
+}
+/* Over the field the edge fades are masked copies of it instead of a
+ * --surface gradient (the mask is on the overlay, never on the lines).
+ * Unlayered, so it outranks their Tailwind gradient. */
+:root[data-soundfield] :is(.lyric-edge-top, .lyric-edge-bottom) {
+  background: rgb(var(--surface));
+  isolation: isolate;
+  overflow: hidden;
+}
+:root[data-soundfield] .lyric-edge-top {
+  mask-image: linear-gradient(to bottom, #000, transparent);
+}
+:root[data-soundfield] .lyric-edge-bottom {
+  mask-image: linear-gradient(to top, #000, transparent);
+}
+
 /* Keyboard focus is always visible; accent is reserved for exactly this. */
 :focus-visible {
   outline: 2px solid rgb(var(--accent));
