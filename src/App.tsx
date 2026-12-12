@@ -2132,7 +2132,7 @@ function App() {
           on an opaque text plane (index.css .text-plane) so their text gets
           ClearType in the transparent window. */}
       <div className="text-plane absolute inset-0">
-      {/* The cover's color wash, under every mode's content (Soundfield.tsx,
+      {/* The cover-to-accent gradient, under every mode's content (Soundfield.tsx,
           lib/soundfield.ts paintWash). */}
       <Soundfield artUrl={shownArt} box={washBox} followKey={`${mode}|${corner}`} />
       <AnimatePresence>

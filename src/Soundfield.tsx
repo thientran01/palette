@@ -1,6 +1,6 @@
 /*
  * The cover-colored backgrounds (lib/soundfield.ts has the looks and the
- * reasoning): Focus mode's room, and the widget's color wash in every size
+ * reasoning): Focus mode's room, and the widget's two-tone gradient in every size
  * (given a `box`, the shell's place in the window). This component turns a
  * cover into one still image and hangs it behind the room or the shell:
  *
@@ -25,7 +25,8 @@
  */
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { alignToWindow, type WindowAlign } from "./lib/fieldAlign";
-import { focusLayout, paintField, paintWash, type Box, type Rgb } from "./lib/soundfield";
+import { extractAccent } from "./lib/palette";
+import { focusLayout, paintField, paintWash, parseRgb, type Box, type Rgb } from "./lib/soundfield";
 import { isWindowShown, onWindowShown } from "./lib/windowShown";
 import { DUR } from "./lib/tokens";
 
@@ -93,14 +94,21 @@ async function encode(c: HTMLCanvasElement): Promise<string | null> {
 
 /** Paint the widget's background for the whole window and return it as a
  * decoded object URL (null on failure). */
-async function washImage(cover: HTMLImageElement, surface: Rgb, w: number, h: number, box: Box): Promise<string | null> {
+async function washImage(
+  cover: HTMLImageElement,
+  accent: Rgb | null,
+  surface: Rgb,
+  w: number,
+  h: number,
+  box: Box,
+): Promise<string | null> {
   const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
   const c = document.createElement("canvas");
   c.width = Math.max(1, Math.round(w * dpr));
   c.height = Math.max(1, Math.round(h * dpr));
   const ctx = c.getContext("2d", { alpha: false });
   if (!ctx) return null;
-  paintWash(ctx, w, h, box, cover, surface, dpr);
+  paintWash(ctx, w, h, box, cover, accent, surface, dpr);
   return encode(c);
 }
 
@@ -198,6 +206,9 @@ export function Soundfield({
     const mountedAt = performance.now();
     let front = -1;
     let cover: HTMLImageElement | null = null;
+    /** The song's accent (lib/palette.ts, the same one artAccent.ts sets on
+     * --accent), for the widget's two-tone gradient. */
+    let accent: Rgb | null = null;
     let dirty = false;
     let fadeTimer = 0;
     let resizeTimer = 0;
@@ -272,7 +283,7 @@ export function Soundfield({
       const token = ++job;
       const washBox = boxRef.current;
       const painted = washBox
-        ? washImage(cover, surface, window.innerWidth, window.innerHeight, washBox)
+        ? washImage(cover, accent, surface, window.innerWidth, window.innerHeight, washBox)
         : fieldImage(cover, surface, el.clientWidth, el.clientHeight);
       void painted.then((url) => {
         if (token !== job) {
@@ -289,12 +300,16 @@ export function Soundfield({
       const token = ++artToken;
       if (!url) {
         cover = null;
+        accent = null;
         render(true);
         return;
       }
-      void loadCover(url).then((img) => {
+      // Only the widget's gradient needs the accent; Focus skips the work.
+      const wantAccent = boxRef.current !== undefined;
+      void Promise.all([loadCover(url), wantAccent ? extractAccent(url) : null]).then(([img, rgb]) => {
         if (token !== artToken) return;
         cover = img;
+        accent = parseRgb(rgb);
         render(true);
       });
     };

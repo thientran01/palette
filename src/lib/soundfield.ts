@@ -208,14 +208,18 @@ export function paintField(
 }
 
 /*
- * The widget's background (pill, card and expanded): the same cover and the
- * same dimming budget as the Focus room, softly blurred. Thien first tried
- * it blurred to just its color ("just the color", 4×4 sample, 25% blur) and
- * found the player too dark that way: "bring the album cover back"
- * (2026-12-11). It's painted for the whole
- * never-resizing window with the cover centered on the shell's box for the
- * current mode, so every copy (the shell's own and the expanded lyric
- * plane's) lines up by window position, like the Focus room's.
+ * The widget's background (pill, card and expanded): a two-tone gradient,
+ * not a picture. It runs corner to corner across the player, from the
+ * cover's overall color (saturated a little so it doesn't go muddy) to the
+ * song's accent, the same color the waveform, hairline and buttons use, so
+ * the background and the accent layer read as one palette. Thien picked
+ * this (2026-12-12, "Can i see 2") after the blurred cover looked strange at
+ * these sizes. Tried before it: the blurred cover itself (still Focus mode's
+ * look) and "just the color", a heavily blurred cover he found too dark.
+ * It's painted for the whole never-resizing window with the gradient
+ * spanning the shell's box for the current mode, so every copy (the shell's
+ * own and the expanded lyric plane's) lines up by window position, like the
+ * Focus room's.
  */
 
 /** A box inside the window, in CSS px. */
@@ -226,18 +230,44 @@ export interface Box {
   h: number;
 }
 
-/** The cover is sampled to a WASH_SAMPLE grid before the blur, as in the
- * room. */
-export const WASH_SAMPLE = 24;
-/** Drawn this much bigger than the box's long side, centered on the box. */
-export const WASH_SCALE = 1.1;
-/** Blur radius as a share of the drawn cover's side: soft shapes stay. */
-export const WASH_BLUR = 0.04;
+/** The house accent (index.css --accent) for covers with none. */
+export const RESTING_ACCENT: Rgb = [168, 140, 250];
+/** How far the cover's overall color is pushed from gray. */
+export const WASH_SATURATE = 1.8;
+/** Multiplied over the gradient, out of 255: darker than the room's DIM,
+ * since flat color reads brighter than a picture at the same level. */
+export const WASH_DIM = 95;
+/** The surface mixed back over it. */
+export const WASH_SURFACE_MIX = 0.3;
 
-/** Where the cover is drawn for a box: its side and top-left. */
-export function washRect(box: Box): { x: number; y: number; side: number } {
-  const side = Math.max(box.w, box.h) * WASH_SCALE;
-  return { x: box.x + (box.w - side) / 2, y: box.y + (box.h - side) / 2, side };
+/** Push a color away from its own gray by `k`, clamped to 0–255. */
+export function saturateRgb(c: Rgb, k: number): Rgb {
+  const m = (c[0] + c[1] + c[2]) / 3;
+  return c.map((v) => Math.round(Math.max(0, Math.min(255, m + (v - m) * k)))) as Rgb;
+}
+
+/** Parse a "r g b" channel string (the --accent format); null if malformed. */
+export function parseRgb(s: string | null | undefined): Rgb | null {
+  if (!s) return null;
+  const n = s.trim().split(/\s+/).map(Number);
+  return n.length === 3 && n.every((v) => Number.isFinite(v)) ? (n as Rgb) : null;
+}
+
+/** The cover's overall color: everything averaged to one pixel. */
+function coverAverage(cover: CanvasImageSource): Rgb | null {
+  const c = document.createElement("canvas");
+  c.width = 1;
+  c.height = 1;
+  const x = c.getContext("2d", { willReadFrequently: true });
+  if (!x) return null;
+  try {
+    x.imageSmoothingQuality = "high";
+    x.drawImage(cover, 0, 0, 1, 1);
+    const d = x.getImageData(0, 0, 1, 1).data;
+    return [d[0], d[1], d[2]];
+  } catch {
+    return null;
+  }
 }
 
 /** Paint the wash onto a canvas sized to (w, h) × `k` (device pixels). */
@@ -247,32 +277,26 @@ export function paintWash(
   h: number,
   box: Box,
   cover: CanvasImageSource,
+  accent: Rgb | null,
   surface: Rgb,
   k: number,
 ): void {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalCompositeOperation = "source-over";
-  ctx.fillStyle = rgba(surface, 1);
+  const to = accent ?? RESTING_ACCENT;
+  const avg = coverAverage(cover);
+  const from = avg ? saturateRgb(avg, WASH_SATURATE) : to;
+
+  const g = ctx.createLinearGradient(box.x * k, box.y * k, (box.x + box.w) * k, (box.y + box.h) * k);
+  g.addColorStop(0, rgba(from, 1));
+  g.addColorStop(1, rgba(to, 1));
+  ctx.fillStyle = g;
   ctx.fillRect(0, 0, w * k, h * k);
-
-  const small = document.createElement("canvas");
-  small.width = WASH_SAMPLE;
-  small.height = WASH_SAMPLE;
-  const sx = small.getContext("2d")!;
-  sx.imageSmoothingQuality = "high";
-  sx.drawImage(cover, 0, 0, WASH_SAMPLE, WASH_SAMPLE);
-
-  const r = washRect(box);
-  // Filter lengths are in canvas pixels, so the radius is scaled by hand.
-  ctx.filter = `blur(${Math.max(1, Math.round(r.side * WASH_BLUR * k))}px) saturate(${SATURATE})`;
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(small, r.x * k, r.y * k, r.side * k, r.side * k);
-  ctx.filter = "none";
 
   ctx.globalCompositeOperation = "multiply";
-  ctx.fillStyle = `rgb(${DIM},${DIM},${DIM})`;
+  ctx.fillStyle = `rgb(${WASH_DIM},${WASH_DIM},${WASH_DIM})`;
   ctx.fillRect(0, 0, w * k, h * k);
   ctx.globalCompositeOperation = "source-over";
-  ctx.fillStyle = rgba(surface, SURFACE_MIX);
+  ctx.fillStyle = rgba(surface, WASH_SURFACE_MIX);
   ctx.fillRect(0, 0, w * k, h * k);
 }
