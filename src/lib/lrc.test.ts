@@ -444,3 +444,68 @@ describe("the line advances when its words start painting", () => {
     expect(wordTimedStarts(rows, 160).map(s => s.t)).toEqual([0, 9_000]);
   });
 });
+
+describe("rests heard in the word timing", () => {
+  const w = (t: number, end: number, line_t: number, text = "la "): LyricLine["words"] extends (infer A)[] | undefined ? A : never =>
+    ({ t, end, text, line_t });
+  // Rests after the first line (an intro rest is the LRC's alone).
+  const rests = (lines: LyricLine[]) => breaks(lines).filter(b => b.t > 0);
+
+  it("opens dots in a long silence the LRC doesn't mark", () => {
+    // 21 s guitar solo between two stamps 24 s apart: the words stop at
+    // 86.4 s and come back at 107.6 s.
+    const parsed = parseLrc("[01:24.00]last of the verse\n[01:48.00]chorus again", 240_000);
+    expect(rests(parsed)).toEqual([]);
+    const lines = attachWords(parsed, [w(84_000, 86_400, 84_000), w(107_600, 108_000, 108_000)]);
+    expect(rests(lines)).toEqual([{ t: 86_900, text: "", end: 107_600, heard: true }]);
+    expect(lines[currentLineIndex(lines, 95_000, 0)].end).toBe(107_600);
+    // Still singing a beat after the last word's end: the lyric stays lit.
+    expect(lines[currentLineIndex(lines, 86_800, 0)].text).toBe("last of the verse");
+    // The next line lights on its first word, as before.
+    const starts = wordTimedStarts(lines, 0);
+    expect(lines[currentLineIndex(starts, 107_600, 0)].text).toBe("chorus again");
+  });
+
+  it("keeps the lyric lit through a held note the words still cover", () => {
+    // The 13 s gap the hold guess once filled with dots: the word holds.
+    const parsed = parseLrc("[00:12.00]long hold\n[00:25.00]next", 60_000);
+    const lines = attachWords(parsed, [w(12_000, 24_000, 12_000), w(25_000, 25_400, 25_000)]);
+    expect(rests(lines)).toEqual([]);
+  });
+
+  it("needs the words that stop, and at least the usual rest length", () => {
+    const parsed = parseLrc("[00:00.00]a\n[00:10.00]b\n[00:30.00]c", 60_000);
+    // a has no words: nothing says when it stops being sung.
+    expect(rests(attachWords(parsed, [w(10_000, 11_000, 10_000)])).map(r => r.end)).toEqual([30_000]);
+    // b has none (unsure, or not heard yet): it lights on its stamp, so the
+    // count runs to the stamp.
+    expect(rests(attachWords(parsed, [w(0, 1000, 0)]))).toEqual([{ t: 1500, text: "", end: 10_000, heard: true }]);
+    // b's first word at 7.5 s: 6 s of silence, under the 7 s a countdown needs.
+    expect(rests(attachWords(parsed, [w(0, 1000, 0), w(7_500, 8_000, 10_000)])).map(r => r.end)).toEqual([30_000]);
+  });
+
+  it("opens a marked rest when the singer actually stops", () => {
+    const parsed = parseLrc("[00:00.00]verse\n[00:04.00]last vocal\n[00:08.00] \n[00:20.00]next verse", 60_000);
+    const lines = attachWords(parsed, [w(4_000, 9_000, 4_000), w(20_000, 20_500, 20_000)]);
+    expect(rests(lines)).toEqual([{ t: 9_500, text: "", end: 20_000, marker: 8_000 }]);
+    // Words that stop before the marker leave it where the LRC put it.
+    const early = attachWords(parsed, [w(4_000, 6_000, 4_000), w(20_000, 20_500, 20_000)]);
+    expect(rests(early)).toEqual([{ t: 8_000, text: "", end: 20_000 }]);
+    // Too little left of the rest after the words: no dots.
+    expect(rests(attachWords(parsed, [w(4_000, 14_000, 4_000)]))).toEqual([]);
+  });
+
+  it("re-derives rests when new words arrive", () => {
+    const parsed = parseLrc("[01:24.00]verse\n[01:48.00]chorus", 240_000);
+    const first = attachWords(parsed, [w(84_000, 86_400, 84_000), w(107_600, 108_000, 108_000)]);
+    // A relearned sync hears the singer hold to 104 s: the rest goes away.
+    const second = attachWords(first, [w(84_000, 104_000, 84_000), w(107_600, 108_000, 108_000)]);
+    expect(rests(second)).toEqual([]);
+    expect(second.map(l => l.text)).toEqual(["", "verse", "chorus"]);
+    // And a marked rest moved by the old words goes back to its stamp.
+    const marked = parseLrc("[00:04.00]vocal\n[00:08.00] \n[00:20.00]next", 60_000);
+    const moved = attachWords(marked, [w(4_000, 9_000, 4_000)]);
+    const back = attachWords(moved, [w(4_000, 6_000, 4_000)]);
+    expect(rests(back)).toEqual([{ t: 8_000, text: "", end: 20_000 }]);
+  });
+});

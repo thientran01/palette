@@ -8,8 +8,13 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Added
+
+- The pill now shows previous and next buttons on either side of play/pause when you hover it, so you can skip a song without switching sizes or using the hotkey.
+
 ### Fixed
 
+- The five-dot countdown now shows in long instrumental stretches in the middle of a song, not only where the lyrics mark a pause. Most lyrics don't mark one, so a solo or dance break kept the last line lit with no dots. Where a song has word timing, Palette sees where the singer stops and starts again and counts down in between (for example, 1:19 to 1:34 in SOOJIN's "Summer Daze"). The dots also wait for a last word that runs past the lyrics' marked pause.
 - Album covers no longer get stuck on the music note or on the previous song's cover. Palette always read the cover fine, but the update that carried it could get lost on the way to the player window, and when it did, nothing asked again for the rest of the song. Now the player asks again for a few seconds when a cover doesn't arrive, any update for a song brings its newest cover, and a song that comes back (skipping back, or Spotify flickering between songs) never reuses its old cover's slot.
 - A cover the player attaches late is picked up. Palette used to stop looking 10 seconds into a song, and a song that started with no cover at all was never looked at again unless the player announced it. It now checks again at 20 and 60 seconds and whenever the player reports a change, which also replaces a previous song's cover that stuck around.
 

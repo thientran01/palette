@@ -1113,6 +1113,13 @@ export function LyricsPanel({
   // pauses it.
   const creditsRef = useRef<HTMLDivElement>(null);
   const singingEnd = useMemo(() => singingEndMs(lines), [lines]);
+  // Row keys that hold when word timing arrives mid-song and adds or moves
+  // a rest row (lib/lrc.ts restBreaks): sung rows count only sung rows, so
+  // the lyrics after a new rest keep their elements instead of remounting.
+  const rowKeys = useMemo(() => {
+    let sung = 0;
+    return lines.map(l => l.end !== undefined ? `rest-${l.marker ?? l.t}-${sung}` : `${l.t}-${sung++}`);
+  }, [lines]);
   const hasCredits = credits.groups.length > 0;
   const rolling = usePastPosition(hasCredits ? singingEnd : null) && !browsing;
   // Re-seat the accent line when a browse moves the list (instantly, like
@@ -1287,10 +1294,10 @@ export function LyricsPanel({
           // Synthesized instrumental-break rows (line.end set) render the
           // five-dot countdown; sung lines render as text.
           return line.end !== undefined ? (
-            <BreakRow key={`${line.t}-${i}`} line={line} current={i === idx} leadMs={leadMs} scale={scale} />
+            <BreakRow key={rowKeys[i]} line={line} current={i === idx} leadMs={leadMs} scale={scale} />
           ) : (
             <LyricLineRow
-              key={`${line.t}-${i}`}
+              key={rowKeys[i]}
               text={line.text}
               index={i}
               current={i === idx}

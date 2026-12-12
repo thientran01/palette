@@ -31,6 +31,12 @@ export interface LyricLine {
    * ends (the next line's start, or track end for the outro). The row
    * renders as the five-dot countdown instead of text. */
   end?: number;
+  /** Break rows only: found in the word timing, a long silence the LRC
+   * doesn't mark (`restBreaks`). Re-derived on every attach. */
+  heard?: true;
+  /** Break rows only: the LRC's blank stamp, when the words heard the
+   * singer carry on past it and the row now opens later (`restBreaks`). */
+  marker?: number;
   words?: LyricWord[];
   /** Display fallback only; saved acoustic timing is never rewritten. */
   alignmentFallback?: "missing" | "invalid" | "unsure" | "plain";
@@ -282,15 +288,19 @@ function alignmentFallback(words: LyricWord[]): LyricLine["alignmentFallback"] {
   return undefined;
 }
 
-export function attachWords(lines: LyricLine[], words: LyricWord[]): LyricLine[] {
-  if (words.length === 0) return lines;
+export function attachWords(input: LyricLine[], words: LyricWord[]): LyricLine[] {
+  if (words.length === 0) return input;
+  // Rests are re-derived from these words: drop the ones the last words
+  // found and put marked rests back on their stamps.
+  const lines = input.flatMap(l => l.heard ? []
+    : l.marker !== undefined ? [unmark(l)] : [l]);
   // Explicit line ownership preserves source order even with overlapping voices.
   const source = words.every(w => w.line_t !== undefined)
     ? words : words.slice().sort((a, b) => a.t - b.t);
   // Words that name their line attach by stamp; older payloads without
   // line_t fall back to the time window (and can misfile a word that sits
   // before its stamp — the reason line_t exists).
-  return lines.map((line, i) => {
+  const attached = lines.map((line, i) => {
     if (line.end !== undefined || line.words?.[0]?.timing === "phrase") return line;
     const nextT = i + 1 < lines.length ? lines[i + 1].t : Number.POSITIVE_INFINITY;
     const mine = source.filter((w) =>
@@ -301,6 +311,61 @@ export function attachWords(lines: LyricLine[], words: LyricWord[]): LyricLine[]
     return fallback ? { ...line, words: undefined, alignmentFallback: fallback, fixed }
       : { ...line, words: fixed ? mine : backingWords(line, mine), alignmentFallback: undefined, fixed };
   });
+  return restBreaks(attached);
+}
+
+function unmark({ marker, ...rest }: LyricLine): LyricLine {
+  return { ...rest, t: marker ?? rest.t };
+}
+
+/** A heard rest opens this long after the last word's measured end, so a
+ * held note the aligner cut a little short still finishes before the dots. */
+const REST_AFTER_WORDS_MS = 500;
+
+/** When the line's words stop: the latest word end, or undefined when the
+ * line has no word timing (or a word without an end) to say so. */
+function wordsEnd(line: LyricLine): number | undefined {
+  const words = line.words;
+  if (!words?.length || words.some(w => w.end === undefined)) return undefined;
+  return words.reduce((m, w) => Math.max(m, w.end!), Number.NEGATIVE_INFINITY);
+}
+
+/** Instrumental breaks from the word timing. LRC marks a rest only where the
+ * uploader typed a blank stamp, and most uploads don't, so a 20 s guitar
+ * solo kept the last line lit with no dots (2026-12-11: 10 of 17 long
+ * silences in 51 of Thien's synced songs were unmarked). Word timing hears
+ * where the singer stops, which the stamps alone never could (the old hold
+ * guess put dots mid-phrase), so:
+ * - between two lines whose words leave at least BREAK_MIN_MS of silence, a
+ *   rest row opens just after the last word and counts down to the next
+ *   line's first word (or its stamp, if earlier);
+ * - a marked rest the singer is still singing over opens when the words
+ *   stop instead, or is dropped if that leaves under BREAK_MIN_MS.
+ * Lines without word timing keep the LRC-only behaviour. */
+function restBreaks(lines: LyricLine[]): LyricLine[] {
+  const out: LyricLine[] = [];
+  let sung: LyricLine | undefined;
+  for (const line of lines) {
+    const stop = sung && wordsEnd(sung);
+    if (line.end !== undefined) {
+      if (stop === undefined || stop <= line.t) out.push(line);
+      else if (line.end - (stop + REST_AFTER_WORDS_MS) >= BREAK_MIN_MS) {
+        out.push({ ...line, t: stop + REST_AFTER_WORDS_MS, marker: line.t });
+      }
+      sung = undefined;
+      continue;
+    }
+    if (stop !== undefined) {
+      const t = stop + REST_AFTER_WORDS_MS;
+      const back = line.words?.length
+        ? Math.min(line.t, line.words.reduce((m, w) => Math.min(m, w.t), Infinity))
+        : line.t;
+      if (back - t >= BREAK_MIN_MS) out.push({ t, text: "", end: back, heard: true });
+    }
+    out.push(line);
+    sung = line;
+  }
+  return out;
 }
 
 export function currentWordIndex(words: LyricWord[], positionMs: number, leadMs: number): number {
