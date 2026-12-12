@@ -98,6 +98,15 @@ const HIT_FAR_MS: u64 = 40;
 /// signal were ever missed the watcher re-checks visibility this often, so a
 /// bug degrades to a slow correction, never a wedge or a stuck click-through.
 const HIT_PARK_SAFETY_MS: u64 = 2000;
+/// How long a wake from the park keeps polling for the show to actually land.
+/// notify_shown runs right after `show()`, but off the main thread `show()`
+/// only QUEUES the ShowWindow for the event loop, so the watcher can wake
+/// before the window is visible. Re-parking then slept the whole safety
+/// timeout with the window still click-through from before the hide: for up
+/// to 2 s after the hotkey brought Palette back, hover showed nothing and
+/// clicks went to the desktop (Thien, 2026-12-12). Instead the watcher polls
+/// at the near cadence until the window is visible, for at most this long.
+const HIT_SHOW_LAND_MS: u64 = 1000;
 /// "Near" halo around the interactive hit rect that switches the fast cadence on.
 const HIT_NEAR_PAD: i32 = 64;
 /// Post-corner-change grace: the webview shell glides to its new seat for
@@ -200,11 +209,13 @@ pub struct Dock {
     /// The hit watcher parks here while the window is hidden (a hidden window
     /// takes no clicks, so there's nothing to poll for). apply_visibility's
     /// show path calls notify_shown, waking it within a frame so the
-    /// click-through state is correct before the first click can land — no
-    /// post-show staleness window. The bool is the wake flag guarding against
-    /// a lost wakeup (a show landing between the watcher's visibility check
-    /// and its park); the Condvar's timeout is a safety net so a missed
-    /// signal degrades to a slow re-check, never a wedge.
+    /// click-through state is correct before the first click can land. The
+    /// wake can beat the show itself (see HIT_SHOW_LAND_MS), so the watcher
+    /// polls until the window is visible rather than parking again. The bool
+    /// is the wake flag guarding against a lost wakeup (a show landing
+    /// between the watcher's visibility check and its park); the Condvar's
+    /// timeout is a safety net so a missed signal degrades to a slow
+    /// re-check, never a wedge.
     show_signal: (Mutex<bool>, Condvar),
 }
 
@@ -1056,6 +1067,11 @@ pub fn spawn_hit_watcher(window: WebviewWindow) {
             // re-announces a cursor that is already inside (see cursor-entered
             // below), since no flip will happen to announce it.
             let mut just_shown = true;
+            // Set when a show woke the park; until then (or until the window
+            // is visible) the hidden branch polls instead of parking again.
+            // See HIT_SHOW_LAND_MS.
+            let mut show_landing_until: Option<Instant> = None;
+            let mut landing_polls: u32 = 0;
             loop {
                 let mut near = false;
                 if !watched.visible() {
@@ -1063,12 +1079,26 @@ pub fn spawn_hit_watcher(window: WebviewWindow) {
                     // brings the widget back re-asserts instead of matching a
                     // stale value and skipping.
                     last_fg = -1;
+                    just_shown = true;
+                    // A show was signalled but its ShowWindow hasn't run yet
+                    // (it was queued to the main thread): wait for it at the
+                    // near cadence, so the gate flips within a frame of the
+                    // window appearing.
+                    if show_landing_until.is_some_and(|t| Instant::now() < t) {
+                        landing_polls += 1;
+                        std::thread::sleep(Duration::from_millis(HIT_NEAR_MS));
+                        continue;
+                    }
+                    // Deadline passed with no show: a show that was hidden
+                    // again at once (a double tap), or a wake flag left over
+                    // from one. Nothing to wait for, so park.
+                    show_landing_until = None;
                     // Park until a show wakes us (or the safety timeout). Re-check
                     // visibility under the lock so a show that landed between the
                     // check above and here isn't waited past (lost-wakeup guard);
                     // the wake flag covers a notify_shown that ran before we
-                    // parked. On wake the top-of-loop is_visible() runs the hit
-                    // block immediately, so the state is right before any click.
+                    // parked. A signalled wake starts the landing poll above,
+                    // because the show it announces may not have landed yet.
                     let dock = window.state::<Dock>();
                     let (lock, cv) = &dock.show_signal;
                     let mut shown = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1078,9 +1108,19 @@ pub fn spawn_hit_watcher(window: WebviewWindow) {
                             .unwrap_or_else(PoisonError::into_inner);
                         shown = g;
                     }
+                    if *shown {
+                        show_landing_until =
+                            Some(Instant::now() + Duration::from_millis(HIT_SHOW_LAND_MS));
+                    }
                     *shown = false; // consume
-                    just_shown = true;
+                    landing_polls = 0;
                     continue;
+                }
+                if show_landing_until.take().is_some() && landing_polls > 0 {
+                    log::info!(
+                        "hit-watch: woke {} polls before the show landed",
+                        landing_polls
+                    );
                 }
                 // Z-order: keep the widget at the front of the topmost band.
                 // A foreground change opens a burst (the shell raises the
