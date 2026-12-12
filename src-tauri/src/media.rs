@@ -8,7 +8,7 @@ use base64::Engine;
 use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -91,17 +91,50 @@ const ART_RETRY_BACKOFF_MS: [i64; 6] = [2_000, 4_000, 8_000, 16_000, 32_000, 60_
 /// wakes over a broken thumbnail must not buy unbounded reads.
 const ART_MAX_MISSES: u8 = 12;
 
+/// Late re-checks of a cover that has already settled, measured from when
+/// the song was first seen. The settle rule trusts two identical reads, but
+/// a player that attaches the new song's cover after the probe window (a
+/// slow image download) leaves both reads holding the PREVIOUS song's cover,
+/// and nothing read the thumbnail again for the rest of the song (Thien,
+/// 2026-12-11: covers "still get stuck"). These reads cost one stream read
+/// each and need no event from the player, so a lost change event can't
+/// strand a stale cover either.
+const ART_RECHECK_AT_MS: [i64; 2] = [20_000, 60_000];
+
+/// Per-track ceiling on late re-checks of a present cover, timed and
+/// wake-triggered (art_rearm) together, so pause/play wake spam can't buy
+/// unbounded reads.
+const ART_MAX_RECHECKS: u8 = 6;
+
+/// Source of every claim id. A key claimed again (a skip back to the song,
+/// or a metadata flicker A→B→A) used to restart at rev 0 and re-emit the
+/// exact id the frontend had already latched to other bytes, so the window
+/// kept the old picture, or its glyph, for the whole song. Ids now carry the
+/// claim (`"{key}:{claim}.{rev}"`) and are never reused.
+static ART_CLAIM: AtomicU32 = AtomicU32::new(1);
+
+fn next_claim() -> u32 {
+    ART_CLAIM.fetch_add(1, Ordering::Relaxed)
+}
+
 pub enum ArtState {
     /// Key claimed by a metadata-first snapshot; no read has finished yet.
     /// The emitted art_id is None until the media loop's art_pump runs the
     /// deferred first read.
-    Pending { key: String, first_seen_ms: i64 },
+    Pending {
+        key: String,
+        first_seen_ms: i64,
+        /// This claim's id (next_claim), part of the emitted art_id.
+        claim: u32,
+    },
     /// At least one read finished. url None = the read failed — cached too;
     /// outside the probe window it is re-read only on the retry backoff.
     Cached {
         key: String,
+        /// Carried over from the Pending claim.
+        claim: u32,
         /// Bumped when probing catches the thumbnail bytes changing under
-        /// the same key. Part of the emitted art_id (`"{key}:{rev}"`).
+        /// the same key. Part of the emitted art_id (`"{key}:{claim}.{rev}"`).
         rev: u32,
         url: Option<String>,
         /// Cheap content fingerprint (len + first/last 1KB). None = read failed.
@@ -117,6 +150,11 @@ pub enum ArtState {
         /// Failed reads of a missing cover after the window. Indexes
         /// ART_RETRY_BACKOFF_MS and is capped by ART_MAX_MISSES.
         misses: u8,
+        /// Present cover only: when the next late re-check is due
+        /// (ART_RECHECK_AT_MS, or now on a wake). None = none scheduled.
+        recheck_at_ms: Option<i64>,
+        /// Late re-checks spent, capped by ART_MAX_RECHECKS.
+        rechecks: u8,
     },
 }
 
@@ -129,7 +167,8 @@ impl ArtState {
 
     /// True while the media loop owes this entry a read: a Pending first
     /// read (regardless of age — see art_probing), an unsettled entry inside
-    /// the probe window, or a missing cover whose retry has come due. The ONE
+    /// the probe window, a missing cover whose retry has come due, or a
+    /// present cover whose late re-check has come due. The ONE
     /// rule shared by art_pump's sampling and art_probing's beat forcing.
     fn read_due(&self, now: i64) -> bool {
         match self {
@@ -138,10 +177,12 @@ impl ArtState {
                 settled,
                 first_seen_ms,
                 retry_at_ms,
+                recheck_at_ms,
                 ..
             } => {
                 (!settled && now - first_seen_ms < ART_PROBE_WINDOW_MS)
                     || retry_at_ms.is_some_and(|t| now >= t)
+                    || recheck_at_ms.is_some_and(|t| now >= t)
             }
         }
     }
@@ -152,19 +193,29 @@ impl ArtState {
     fn art_id(&self) -> Option<String> {
         match self {
             ArtState::Pending { .. } => None,
-            ArtState::Cached { key, rev, url, .. } => url.is_some().then(|| format!("{key}:{rev}")),
+            ArtState::Cached {
+                key,
+                claim,
+                rev,
+                url,
+                ..
+            } => url.is_some().then(|| format!("{key}:{claim}.{rev}")),
         }
     }
 }
 
-/// Resolve an emitted art_id (`"{key}:{rev}"`) to the cached data URL.
-/// Unknown ids (Pending, a different key, an outdated rev) resolve to None —
-/// the frontend treats that as "a newer payload is coming" and retries.
+/// Resolve an emitted art_id (`"{key}:{claim}.{rev}"`) to a data URL: the
+/// NEWEST cached cover of that song, even when the id names an older
+/// revision. A window that missed the follow-up emit of a rev bump (or asked
+/// a moment after it) still gets the song's current cover instead of
+/// nothing; the frontend used to treat that None as "a newer payload is
+/// coming", and when none came it kept the glyph for the whole song. A
+/// different song's id, or a song whose first read hasn't landed yet,
+/// resolves to None.
 pub fn art_url(cache: &ArtCache, art_id: &str) -> Option<String> {
+    let (want_key, _) = art_id.split_once(':')?;
     match lock_art(cache).as_ref() {
-        Some(ArtState::Cached { key, rev, url, .. }) if format!("{key}:{rev}") == art_id => {
-            url.clone()
-        }
+        Some(ArtState::Cached { key, url, .. }) if key == want_key => url.clone(),
         _ => None,
     }
 }
@@ -748,8 +799,8 @@ fn none_now() -> NowPlaying {
 /// Metadata + status + raw timeline for a session — everything but art.
 /// Shared by snapshot() (which adds the art pipeline) and history_probe()
 /// (the hidden-window history feed, which must do zero art work). Returns
-/// the payload (art_id None) plus whether a thumbnail stream exists.
-fn base_snapshot(session: &Session) -> (NowPlaying, bool) {
+/// the payload with art_id None.
+fn base_snapshot(session: &Session) -> NowPlaying {
     set_stage(Stage::SessionId);
     let app_id = session.SourceAppUserModelId();
     set_stage(Stage::Idle);
@@ -762,7 +813,7 @@ fn base_snapshot(session: &Session) -> (NowPlaying, bool) {
         .and_then(|op| wait_op(op, OP_TIMEOUT_MS, Stage::MediaProps));
     // Property getters marshal off the fetched proxy too — same stage.
     set_stage(Stage::MediaProps);
-    let (mut title, mut artist, mut album, media_kind, has_thumb) = match props {
+    let (mut title, mut artist, mut album, media_kind) = match props {
         Some(p) => (
             p.Title().map(|h| h.to_string()).unwrap_or_default(),
             p.Artist().map(|h| h.to_string()).unwrap_or_default(),
@@ -781,7 +832,6 @@ fn base_snapshot(session: &Session) -> (NowPlaying, bool) {
                 _ => "unknown",
             }
             .to_string(),
-            p.Thumbnail().is_ok(),
         ),
         // Non-empty here too, so "" stays the pre-feature legacy sentinel.
         None => (
@@ -789,7 +839,6 @@ fn base_snapshot(session: &Session) -> (NowPlaying, bool) {
             String::new(),
             String::new(),
             "unknown".into(),
-            false,
         ),
     };
     set_stage(Stage::Idle);
@@ -810,23 +859,20 @@ fn base_snapshot(session: &Session) -> (NowPlaying, bool) {
         position_ms = position_ms.clamp(0, duration_ms);
     }
 
-    (
-        NowPlaying {
-            app_id,
-            player,
-            title,
-            artist,
-            album,
-            status: status.to_string(),
-            position_ms,
-            duration_ms,
-            position_at_ms,
-            can_seek,
-            art_id: None,
-            media_kind,
-        },
-        has_thumb,
-    )
+    NowPlaying {
+        app_id,
+        player,
+        title,
+        artist,
+        album,
+        status: status.to_string(),
+        position_ms,
+        duration_ms,
+        position_at_ms,
+        can_seek,
+        art_id: None,
+        media_kind,
+    }
 }
 
 /// Art-free observation for the history tracker while the window is hidden —
@@ -834,7 +880,7 @@ fn base_snapshot(session: &Session) -> (NowPlaying, bool) {
 /// (~5s cadence, no art marshal, no emit; see lib.rs's media loop).
 pub fn history_probe() -> NowPlaying {
     match current_session() {
-        Some(session) => base_snapshot(&session).0,
+        Some(session) => base_snapshot(&session),
         None => none_now(),
     }
 }
@@ -860,43 +906,33 @@ pub fn snapshot(art_cache: &ArtCache) -> NowPlaying {
     let Some(session) = current_session() else {
         return none_now();
     };
-    let (mut np, has_thumb) = base_snapshot(&session);
+    let mut np = base_snapshot(&session);
 
-    np.art_id = if has_thumb {
-        let key = ident_key(&np.app_id, &np.title, &np.artist);
-        let mut cache = lock_art(art_cache);
-        match cache.as_ref() {
-            Some(state) if state.key() == key => state.art_id(),
-            // New key: claim it as Pending and emit metadata-first. Racing
-            // snapshots (poll thread + hotkey/command emit_now) writing the
-            // same Pending is idempotent; art_pump resolves it.
-            _ => {
-                *cache = Some(ArtState::Pending {
-                    key,
-                    first_seen_ms: now_ms(),
-                });
-                None
-            }
+    // Every track claims its key, thumbnail or not. A track that showed no
+    // thumbnail at its first look used to claim nothing, so nothing ever
+    // read it again unless the player's change event for the late cover
+    // reached us; when that event was missed the song kept the glyph to the
+    // end. A claimed key with no thumbnail fails its read cheaply (no stream
+    // to open) and rides the same probe window and retry backoff as any
+    // missing cover, which picks up a cover the player attaches late.
+    let key = ident_key(&np.app_id, &np.title, &np.artist);
+    let mut cache = lock_art(art_cache);
+    np.art_id = match cache.as_ref() {
+        Some(state) if state.key() == key => state.art_id(),
+        // New key: claim it as Pending and emit metadata-first. Racing
+        // snapshots (poll thread + hotkey/command emit_now) both see the
+        // other's claim under the lock, so one claim wins; art_pump
+        // resolves it.
+        _ => {
+            *cache = Some(ArtState::Pending {
+                key,
+                first_seen_ms: now_ms(),
+                claim: next_claim(),
+            });
+            None
         }
-    } else {
-        release_other_key(
-            &mut lock_art(art_cache),
-            &ident_key(&np.app_id, &np.title, &np.artist),
-        );
-        None
     };
     np
-}
-
-/// A track with no thumbnail claims nothing, so a previous track's entry
-/// would linger — and art_probing can't tell whose key is due, so that
-/// entry's Pending read or missing-cover retry would force a full snapshot
-/// every beat for as long as the art-less track plays. Drop it. The same
-/// key is kept: its thumbnail may only be briefly detached.
-fn release_other_key(slot: &mut Option<ArtState>, key: &str) {
-    if slot.as_ref().is_some_and(|s| s.key() != key) {
-        *slot = None;
-    }
 }
 
 /// A finished thumbnail read, reduced to what the cache stores.
@@ -934,10 +970,12 @@ fn apply_art_read(
             Some(ArtState::Pending {
                 key: k,
                 first_seen_ms,
+                claim,
             }),
             ArtSample::Pending,
         ) if k == key => {
             let first_seen_ms = *first_seen_ms;
+            let claim = *claim;
             let present = read.is_some();
             let (url, fingerprint) = match read {
                 Some(r) => (Some(r.url), Some(r.fingerprint)),
@@ -945,6 +983,7 @@ fn apply_art_read(
             };
             *slot = Some(ArtState::Cached {
                 key: key.to_string(),
+                claim,
                 rev: 0,
                 url,
                 fingerprint,
@@ -952,6 +991,8 @@ fn apply_art_read(
                 settled: false,
                 retry_at_ms: (!present).then_some(now + ART_RETRY_BACKOFF_MS[0]),
                 misses: 0,
+                recheck_at_ms: None,
+                rechecks: 0,
             });
             present
         }
@@ -965,12 +1006,18 @@ fn apply_art_read(
                 first_seen_ms,
                 retry_at_ms,
                 misses,
+                recheck_at_ms,
+                rechecks,
+                ..
             }),
             ArtSample::Probe {
                 rev: sampled_rev,
                 fingerprint: sampled_fp,
             },
         ) if k == key && *rev == sampled_rev => {
+            // A late re-check of a present cover was due: this read spends it
+            // whatever it finds, so a failing stream can't re-read every beat.
+            let rechecking = url.is_some() && recheck_at_ms.is_some_and(|t| now >= t);
             match read {
                 // Failed probe read = no information — keep the cached entry
                 // (don't drop a good image on a transient failure), keep
@@ -984,27 +1031,44 @@ fn apply_art_read(
                             .filter(|_| *misses < ART_MAX_MISSES)
                             .map(|wait| now + wait);
                     }
+                    if rechecking {
+                        *rechecks = rechecks.saturating_add(1);
+                        *recheck_at_ms = next_recheck(*first_seen_ms, *rechecks, now);
+                    }
                     false
                 }
                 // Two consecutive reads with identical bytes: settled, at any
                 // rev — a correct first read stops after this confirming read
-                // instead of running out the 10s window.
+                // instead of running out the 10s window. A settled cover
+                // still gets the late re-checks (ART_RECHECK_AT_MS).
                 Some(r) if sampled_fp == Some(r.fingerprint) => {
+                    if rechecking {
+                        *rechecks = rechecks.saturating_add(1);
+                    }
                     *settled = true;
+                    *recheck_at_ms = next_recheck(*first_seen_ms, *rechecks, now);
                     false
                 }
                 // Bytes changed under the same key — the pinned image was
                 // stale (or this change IS the stale-to-fresh transition).
                 // Bump rev so the emitted art_id changes and the frontend
                 // re-fetches; stay unsettled so the next read must confirm
-                // stability. An id is never re-associated with different
-                // bytes — the frontend latches an id on first fetch.
+                // stability. A change found after the probe window (a late
+                // re-check, a missing cover's retry) re-opens the window so
+                // that confirming read happens too.
                 Some(r) => {
                     *rev += 1;
                     *url = Some(r.url);
                     *fingerprint = Some(r.fingerprint);
                     *settled = false;
                     *retry_at_ms = None;
+                    *recheck_at_ms = None;
+                    if rechecking {
+                        *rechecks = rechecks.saturating_add(1);
+                    }
+                    if now - *first_seen_ms >= ART_PROBE_WINDOW_MS {
+                        *first_seen_ms = now;
+                    }
                     true
                 }
             }
@@ -1013,6 +1077,19 @@ fn apply_art_read(
         // result; stamping it would file one track's art under another's id.
         _ => false,
     }
+}
+
+/// When the next timed late re-check of a present cover is due: the first
+/// ART_RECHECK_AT_MS point still ahead of `now`, while the per-track budget
+/// lasts. None = no more timed re-checks.
+fn next_recheck(first_seen_ms: i64, rechecks: u8, now: i64) -> Option<i64> {
+    if rechecks >= ART_MAX_RECHECKS {
+        return None;
+    }
+    ART_RECHECK_AT_MS
+        .iter()
+        .map(|at| first_seen_ms + at)
+        .find(|t| *t > now)
 }
 
 /// Media-loop art pump: runs the deferred first read for a Pending key, the
@@ -1032,22 +1109,30 @@ fn apply_art_read(
 /// sample under the lock, read unlocked, re-lock and compare-and-set.
 pub fn art_pump(cache: &ArtCache, now: &NowPlaying) -> bool {
     let key = ident_key(&now.app_id, &now.title, &now.artist);
+    // The sample, plus how long ago the song was first seen (for the log).
     let sampled = {
         let slot = lock_art(cache);
+        let at = now_ms();
         match slot.as_ref() {
-            Some(s) if s.key() == key && s.read_due(now_ms()) => Some(match s {
-                ArtState::Pending { .. } => ArtSample::Pending,
+            Some(s) if s.key() == key && s.read_due(at) => Some(match s {
+                ArtState::Pending { .. } => (ArtSample::Pending, 0),
                 ArtState::Cached {
-                    rev, fingerprint, ..
-                } => ArtSample::Probe {
-                    rev: *rev,
-                    fingerprint: *fingerprint,
-                },
+                    rev,
+                    fingerprint,
+                    first_seen_ms,
+                    ..
+                } => (
+                    ArtSample::Probe {
+                        rev: *rev,
+                        fingerprint: *fingerprint,
+                    },
+                    at - first_seen_ms,
+                ),
             }),
             _ => None,
         }
     };
-    let Some(sampled) = sampled else {
+    let Some((sampled, age_ms)) = sampled else {
         return false;
     };
     let read = current_session()
@@ -1059,9 +1144,9 @@ pub fn art_pump(cache: &ArtCache, now: &NowPlaying) -> bool {
     let landed = read.is_some();
     let mut slot = lock_art(cache);
     let changed = apply_art_read(&mut slot, &key, sampled, read, now_ms());
-    // A missing cover is the one art outcome a user notices — leave a trail
-    // in pulse.log for both ends of it (a read dropped for a newer key has
-    // nothing to report).
+    // A missing or stale cover is the art outcome a user notices — leave a
+    // trail in pulse.log for each end of it (a read dropped for a newer key
+    // has nothing to report).
     if let Some(ArtState::Cached {
         url,
         retry_at_ms,
@@ -1069,18 +1154,27 @@ pub fn art_pump(cache: &ArtCache, now: &NowPlaying) -> bool {
         ..
     }) = slot.as_ref().filter(|s| s.key() == key)
     {
-        if changed
-            && matches!(
-                sampled,
-                ArtSample::Probe {
-                    fingerprint: None,
-                    ..
-                }
-            )
-        {
-            log::info!("media: album art arrived on a re-read after a failed first read");
-        } else if !landed && url.is_none() && retry_at_ms.is_none() {
-            log::info!("media: album art still missing after {misses} re-reads; giving up");
+        match sampled {
+            ArtSample::Probe {
+                fingerprint: None, ..
+            } if changed => {
+                log::info!("media: album art arrived on a re-read after a failed first read");
+            }
+            ArtSample::Probe {
+                fingerprint: Some(_),
+                ..
+            } if changed && age_ms >= ART_PROBE_WINDOW_MS => {
+                log::info!(
+                    "media: album art changed {}s into the song (late re-check replaced a stale cover)",
+                    age_ms / 1000
+                );
+            }
+            _ if !landed && url.is_none() && retry_at_ms.is_none() => {
+                log::info!(
+                    "media: album art still missing after {misses} re-reads; giving up (the player offered no readable cover)"
+                );
+            }
+            _ => {}
         }
     }
     changed
@@ -1092,28 +1186,37 @@ pub fn art_pump(cache: &ArtCache, now: &NowPlaying) -> bool {
 /// both see the OLD cover and settle on it — and the attach announces itself
 /// as exactly the MediaPropertiesChanged wake this rides. Un-settling lets
 /// the next art_pump catch the byte change (rev bump → follow-up emit).
-/// Bounded: outside the window this is a no-op, so wake spam (pause/play)
-/// costs at most a few extra reads per track.
 ///
-/// A MISSING cover is the exception: the wake makes a re-read due at any
-/// age, since a thumbnail the player attaches late (after its own download)
-/// announces itself the same way. ART_MAX_MISSES bounds that per track.
+/// Past the window the wake still makes one re-read due at any age, since a
+/// thumbnail the player attaches late (after its own download) announces
+/// itself the same way: a MISSING cover retries (bounded per track by
+/// ART_MAX_MISSES), and a present cover gets a late re-check (bounded by
+/// ART_MAX_RECHECKS, so pause/play wake spam costs a few reads at most).
 pub fn art_rearm(cache: &ArtCache) {
-    let now = now_ms();
+    rearm_art(&mut lock_art(cache), now_ms());
+}
+
+fn rearm_art(slot: &mut Option<ArtState>, now: i64) {
     if let Some(ArtState::Cached {
         settled,
         first_seen_ms,
         url,
         retry_at_ms,
         misses,
+        recheck_at_ms,
+        rechecks,
         ..
-    }) = lock_art(cache).as_mut()
+    }) = slot.as_mut()
     {
-        if *settled && now - *first_seen_ms < ART_PROBE_WINDOW_MS {
+        let in_window = now - *first_seen_ms < ART_PROBE_WINDOW_MS;
+        if *settled && in_window {
             *settled = false;
         }
         if url.is_none() && *misses < ART_MAX_MISSES {
             *retry_at_ms = Some(now);
+        }
+        if url.is_some() && !in_window && *rechecks < ART_MAX_RECHECKS {
+            *recheck_at_ms = Some(now);
         }
     }
 }
@@ -1136,12 +1239,16 @@ fn reopen_art(slot: &mut Option<ArtState>, key: &str, now: i64) {
         url,
         retry_at_ms,
         misses,
+        recheck_at_ms,
+        rechecks,
         ..
     }) = slot.as_mut()
     {
         if k == key {
             *settled = false;
             *first_seen_ms = now;
+            *recheck_at_ms = None;
+            *rechecks = 0;
             if url.is_none() {
                 *misses = 0;
                 *retry_at_ms = Some(now);
@@ -1272,9 +1379,10 @@ pub fn tick_key() -> Option<TickKey> {
 /// True while the art pipeline needs the media loop to run full snapshots
 /// (where art_pump lives): a Pending key waiting for its deferred first
 /// read, an unsettled Cached entry inside the distrust window (art_pump
-/// re-reads each tick then), or a missing cover whose retry is due — the
-/// same ArtState::read_due rule art_pump samples with. Settled or
-/// window-expired Cached entries stop forcing snapshots between retries.
+/// re-reads each tick then), a missing cover whose retry is due, or a late
+/// re-check that is due — the same ArtState::read_due rule art_pump samples
+/// with. Settled or window-expired Cached entries stop forcing snapshots
+/// between retries and re-checks.
 /// Pending probes REGARDLESS of age: a key claimed by an off-loop snapshot (hotkey emit
 /// while hidden) can outlive the window before the loop ever pumps it, and
 /// the position-only reuse path would otherwise starve that first read
@@ -1523,12 +1631,14 @@ mod tests {
         Some(ArtState::Pending {
             key: key.into(),
             first_seen_ms: now_ms(),
+            claim: 0,
         })
     }
 
     fn cached(key: &str, rev: u32, fp: Option<u64>, settled: bool) -> Option<ArtState> {
         Some(ArtState::Cached {
             key: key.into(),
+            claim: 0,
             rev,
             url: fp.map(|f| format!("data:image/jpeg;base64,fp{f}")),
             fingerprint: fp,
@@ -1536,6 +1646,8 @@ mod tests {
             settled,
             retry_at_ms: None,
             misses: 0,
+            recheck_at_ms: None,
+            rechecks: 0,
         })
     }
 
@@ -1564,7 +1676,7 @@ mod tests {
         assert_eq!(state(&slot), (0, Some(7), false));
         assert_eq!(
             slot.as_ref().unwrap().art_id().as_deref(),
-            Some("a:0"),
+            Some("a:0.0"),
             "first landed read emits the rev-0 id"
         );
     }
@@ -1604,7 +1716,7 @@ mod tests {
         );
         assert!(emit, "a rev bump owes the frontend a follow-up emit");
         assert_eq!(state(&slot), (1, Some(9), false));
-        assert_eq!(slot.as_ref().unwrap().art_id().as_deref(), Some("a:1"));
+        assert_eq!(slot.as_ref().unwrap().art_id().as_deref(), Some("a:0.1"));
         {
             let cache = ArtCache(Mutex::new(slot.take()));
             assert!(art_probing(&cache), "re-armed after the change");
@@ -1671,6 +1783,7 @@ mod tests {
         let mut slot = Some(ArtState::Pending {
             key: key.into(),
             first_seen_ms: now - age_ms,
+            claim: 0,
         });
         apply_art_read(&mut slot, key, ArtSample::Pending, None, now);
         slot
@@ -1738,7 +1851,7 @@ mod tests {
         assert!(apply_art_read(&mut slot, "a", MISS_PROBE, read(7), at));
         assert_eq!(state(&slot), (1, Some(7), false));
         assert_eq!(retry(&slot).0, None, "found art stops the retries");
-        assert_eq!(slot.as_ref().unwrap().art_id().as_deref(), Some("a:1"));
+        assert_eq!(slot.as_ref().unwrap().art_id().as_deref(), Some("a:0.1"));
     }
 
     #[test]
@@ -1782,7 +1895,7 @@ mod tests {
         assert!(slot.as_ref().unwrap().read_due(now));
         assert_eq!(
             slot.as_ref().unwrap().art_id().as_deref(),
-            Some("a:0"),
+            Some("a:0.0"),
             "the old cover stays up until the new one reads"
         );
         let probe = ArtSample::Probe {
@@ -1790,7 +1903,7 @@ mod tests {
             fingerprint: Some(1),
         };
         assert!(apply_art_read(&mut slot, "a", probe, read(2), now));
-        assert_eq!(slot.as_ref().unwrap().art_id().as_deref(), Some("a:1"));
+        assert_eq!(slot.as_ref().unwrap().art_id().as_deref(), Some("a:0.1"));
     }
 
     #[test]
@@ -1840,20 +1953,8 @@ mod tests {
         }
         art_rearm(&cache);
         assert!(
-            !art_probing(&cache),
-            "a present cover past the window stays put"
-        );
-    }
-
-    #[test]
-    fn an_art_less_track_releases_the_previous_tracks_retries() {
-        let mut slot = missed("a", 600_000, now_ms());
-        release_other_key(&mut slot, "a");
-        assert!(slot.is_some(), "same key keeps its entry");
-        release_other_key(&mut slot, "b");
-        assert!(
-            slot.is_none(),
-            "another key's due retry must not keep forcing snapshots"
+            art_probing(&cache),
+            "a wake past the window re-checks a present cover once"
         );
     }
 
@@ -1906,13 +2007,19 @@ mod tests {
     }
 
     #[test]
-    fn art_url_resolves_only_the_exact_cached_id() {
+    fn art_url_resolves_any_id_of_the_cached_song_to_its_newest_cover() {
         let cache = ArtCache(Mutex::new(cached("a", 1, Some(7), true)));
-        assert!(art_url(&cache, "a:1").is_some());
-        assert_eq!(art_url(&cache, "a:0"), None, "outdated rev");
-        assert_eq!(art_url(&cache, "b:1"), None, "different key");
+        let newest = Some("data:image/jpeg;base64,fp7".to_string());
+        assert_eq!(art_url(&cache, "a:0.1"), newest);
+        assert_eq!(
+            art_url(&cache, "a:0.0"),
+            newest,
+            "an id whose rev bump never reached the window still gets the cover"
+        );
+        assert_eq!(art_url(&cache, "b:0.1"), None, "different song");
+        assert_eq!(art_url(&cache, "garbage"), None);
         let cache = ArtCache(Mutex::new(pending("a")));
-        assert_eq!(art_url(&cache, "a:0"), None, "pending has no bytes yet");
+        assert_eq!(art_url(&cache, "a:0.0"), None, "pending has no bytes yet");
     }
 
     #[test]
@@ -1923,11 +2030,145 @@ mod tests {
         let cache = ArtCache(Mutex::new(Some(ArtState::Pending {
             key: "a".into(),
             first_seen_ms: now_ms() - ART_PROBE_WINDOW_MS - 60_000,
+            claim: 0,
         })));
         assert!(
             art_probing(&cache),
             "aged Pending still owes its first read"
         );
+    }
+
+    fn rechecks(slot: &Option<ArtState>) -> (Option<i64>, u8) {
+        match slot.as_ref().expect("cached state") {
+            ArtState::Cached {
+                recheck_at_ms,
+                rechecks,
+                ..
+            } => (*recheck_at_ms, *rechecks),
+            ArtState::Pending { .. } => panic!("expected Cached"),
+        }
+    }
+
+    fn first_seen(slot: &Option<ArtState>) -> i64 {
+        match slot.as_ref().expect("cached state") {
+            ArtState::Cached { first_seen_ms, .. } => *first_seen_ms,
+            ArtState::Pending { .. } => panic!("expected Cached"),
+        }
+    }
+
+    const PROBE_7: ArtSample = ArtSample::Probe {
+        rev: 0,
+        fingerprint: Some(7),
+    };
+
+    #[test]
+    fn settled_cover_is_rechecked_late_and_a_stale_one_is_replaced() {
+        // The previous song's cover read twice inside the window: settled
+        // on it. The player attaches the real cover 30s in, with no event.
+        let mut slot = pending("a");
+        let t0 = first_seen_pending(&slot);
+        apply_art_read(&mut slot, "a", ArtSample::Pending, read(7), t0);
+        apply_art_read(&mut slot, "a", PROBE_7, read(7), t0 + 500);
+        assert_eq!(state(&slot), (0, Some(7), true));
+        assert_eq!(
+            rechecks(&slot),
+            (Some(t0 + ART_RECHECK_AT_MS[0]), 0),
+            "settling schedules the first late re-check"
+        );
+        assert!(!slot.as_ref().unwrap().read_due(t0 + 5_000));
+        let at = t0 + ART_RECHECK_AT_MS[0];
+        assert!(slot.as_ref().unwrap().read_due(at));
+
+        // 20s: still the same bytes. Spends one re-check, schedules 60s.
+        assert!(!apply_art_read(&mut slot, "a", PROBE_7, read(7), at));
+        assert_eq!(rechecks(&slot), (Some(t0 + ART_RECHECK_AT_MS[1]), 1));
+        assert!(!slot.as_ref().unwrap().read_due(at + 1));
+
+        // 60s: the real cover is there now. Rev bump, emit, and the probe
+        // window re-opens so the next read confirms it.
+        let at = t0 + ART_RECHECK_AT_MS[1];
+        assert!(apply_art_read(&mut slot, "a", PROBE_7, read(9), at));
+        assert_eq!(state(&slot), (1, Some(9), false));
+        assert_eq!(first_seen(&slot), at, "window re-opened at the change");
+        assert!(slot.as_ref().unwrap().read_due(at + 500));
+        let probe_9 = ArtSample::Probe {
+            rev: 1,
+            fingerprint: Some(9),
+        };
+        assert!(!apply_art_read(&mut slot, "a", probe_9, read(9), at + 500));
+        assert_eq!(state(&slot), (1, Some(9), true));
+    }
+
+    #[test]
+    fn a_failed_recheck_is_spent_not_repeated_every_beat() {
+        let mut slot = cached("a", 0, Some(7), true);
+        let t0 = first_seen(&slot);
+        if let Some(ArtState::Cached { recheck_at_ms, .. }) = slot.as_mut() {
+            *recheck_at_ms = Some(t0 + ART_RECHECK_AT_MS[0]);
+        }
+        let at = t0 + ART_RECHECK_AT_MS[0];
+        assert!(!apply_art_read(&mut slot, "a", PROBE_7, None, at));
+        assert_eq!(rechecks(&slot), (Some(t0 + ART_RECHECK_AT_MS[1]), 1));
+        assert_eq!(state(&slot), (0, Some(7), true), "the good cover stays");
+        let at = t0 + ART_RECHECK_AT_MS[1];
+        apply_art_read(&mut slot, "a", PROBE_7, None, at);
+        assert_eq!(rechecks(&slot), (None, 2), "no timed re-checks left");
+        assert!(!slot.as_ref().unwrap().read_due(at + 3_600_000));
+    }
+
+    #[test]
+    fn wakes_past_the_window_buy_a_bounded_number_of_rechecks() {
+        let mut slot = cached("a", 0, Some(7), true);
+        let t0 = first_seen(&slot);
+        let mut now = t0 + 120_000;
+        for n in 0..ART_MAX_RECHECKS {
+            rearm_art(&mut slot, now);
+            assert!(slot.as_ref().unwrap().read_due(now), "wake {n} re-checks");
+            apply_art_read(&mut slot, "a", PROBE_7, read(7), now);
+            assert_eq!(rechecks(&slot).1, n + 1);
+            now += 1_000;
+        }
+        rearm_art(&mut slot, now);
+        assert!(
+            !slot.as_ref().unwrap().read_due(now),
+            "budget spent: pause/play spam buys no more reads"
+        );
+    }
+
+    #[test]
+    fn release_switch_gives_rechecks_a_fresh_budget() {
+        let mut slot = cached("a", 0, Some(7), true);
+        if let Some(ArtState::Cached { rechecks, .. }) = slot.as_mut() {
+            *rechecks = ART_MAX_RECHECKS;
+        }
+        reopen_art(&mut slot, "a", now_ms());
+        assert_eq!(rechecks(&slot), (None, 0));
+    }
+
+    #[test]
+    fn a_new_claim_never_reuses_an_id_the_frontend_already_saw() {
+        // Song "a" played, then a flicker or skip-back re-claims "a". The
+        // second claim's first read must not come back as the first claim's
+        // id, or a window that latched that id keeps the old picture.
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let mut slot = Some(ArtState::Pending {
+                key: "a".into(),
+                first_seen_ms: now_ms(),
+                claim: next_claim(),
+            });
+            apply_art_read(&mut slot, "a", ArtSample::Pending, read(7), now_ms());
+            ids.push(slot.unwrap().art_id().unwrap());
+        }
+        assert_ne!(ids[0], ids[1]);
+        assert!(ids.iter().all(|id| id.starts_with("a:")), "key prefix kept");
+    }
+
+    fn first_seen_pending(slot: &Option<ArtState>) -> i64 {
+        match slot.as_ref().unwrap() {
+            ArtState::Pending { first_seen_ms, .. } => *first_seen_ms,
+            ArtState::Cached { .. } => panic!("expected Pending"),
+        }
     }
 
     fn tick(app: &str, pos: i64, updated: i64, status: &'static str) -> TickKey {

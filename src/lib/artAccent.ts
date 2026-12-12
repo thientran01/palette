@@ -13,28 +13,76 @@ import { useEffect, useRef, useState } from "react";
 import { commands } from "./backend";
 import { extractAccent } from "./palette";
 
-/** Resolve an art_id to its data URL (null while unresolved/absent). Only
- * latches on success — a null (the cache already advanced past this id)
- * retries on the next payload instead of leaving the cover blank. */
+/** Waits between attempts when the backend has no cover for the current
+ * art_id yet (or the call failed). The backend resolves any id of the song
+ * on screen to its newest cover, so an empty answer is a timing gap, not a
+ * verdict; give it a few seconds before falling back to the glyph. */
+export const ART_RETRY_MS = [150, 500, 1500, 4000];
+
+/** The song part of an art_id (`"{key}:{claim}.{rev}"`). */
+export const artKeyOf = (artId: string) => artId.split(":")[0];
+
+/** Fetch `artId`'s cover, retrying an empty answer (or a failed call) on
+ * ART_RETRY_MS. Calls `done` once: with the url, or with null when every
+ * attempt came back empty. Returns a cancel function. Pure of React, for
+ * tests. */
+export function loadArt(
+  artId: string,
+  fetchArt: (artId: string) => Promise<string | null>,
+  done: (url: string | null) => void,
+): () => void {
+  let alive = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let attempt = 0;
+  const load = () => {
+    const miss = () => {
+      if (!alive) return;
+      const wait = ART_RETRY_MS[attempt++];
+      if (wait === undefined) {
+        done(null);
+        return;
+      }
+      timer = setTimeout(load, wait);
+    };
+    fetchArt(artId).then((u) => {
+      if (!alive) return;
+      if (u) done(u);
+      else miss();
+    }, miss);
+  };
+  load();
+  return () => {
+    alive = false;
+    clearTimeout(timer);
+  };
+}
+
+/** Resolve an art_id to its data URL (null while unresolved/absent).
+ *
+ * Latches only on success. An empty answer is retried (loadArt) while the
+ * id is current, instead of waiting for a newer payload: when that payload
+ * never came (a lost follow-up emit), the cover stayed blank for the whole
+ * song (Thien, 2026-12-11). While a new song's cover loads, the old song's
+ * cover is cleared right away; a new revision of the SAME song keeps the
+ * current picture until the new one arrives. */
 export function useArt(artId: string | null): string | null {
   const [url, setUrl] = useState<string | null>(null);
   const lastId = useRef<string | null>(null);
   useEffect(() => {
     if (artId === lastId.current) return;
+    const prev = lastId.current;
+    // Nothing latched for this id until it resolves, so a later return to
+    // the same id fetches again instead of keeping whatever is shown.
+    lastId.current = null;
     if (!artId) {
-      lastId.current = null;
       setUrl(null);
       return;
     }
-    let alive = true;
-    void commands.art(artId).then((u) => {
-      if (!alive) return;
-      setUrl(u);
+    if (prev === null || artKeyOf(prev) !== artKeyOf(artId)) setUrl(null);
+    return loadArt(artId, commands.art, (u) => {
       if (u) lastId.current = artId;
+      setUrl(u);
     });
-    return () => {
-      alive = false;
-    };
   }, [artId]);
   return artId ? url : null;
 }
