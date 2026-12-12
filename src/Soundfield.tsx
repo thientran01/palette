@@ -1,6 +1,6 @@
 /*
  * The cover-colored backgrounds (lib/soundfield.ts has the looks and the
- * reasoning): Focus mode's room, and the widget's two-tone gradient in every size
+ * reasoning): Focus mode's room, and the widget's art bleed in every size
  * (given a `box`, the shell's place in the window). This component turns a
  * cover into one still image and hangs it behind the room or the shell:
  *
@@ -26,7 +26,7 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { alignToWindow, type WindowAlign } from "./lib/fieldAlign";
 import { extractAccent } from "./lib/palette";
-import { focusLayout, paintField, paintWash, parseRgb, type Box, type Rgb } from "./lib/soundfield";
+import { focusLayout, paintField, paintWash, parseRgb, WASH_LOOK, type Box, type Rgb } from "./lib/soundfield";
 import { isWindowShown, onWindowShown } from "./lib/windowShown";
 import { DUR } from "./lib/tokens";
 
@@ -304,8 +304,8 @@ export function Soundfield({
         render(true);
         return;
       }
-      // Only the widget's gradient needs the accent; Focus skips the work.
-      const wantAccent = boxRef.current !== undefined;
+      // Only the widget's two-tone gradient needs the accent.
+      const wantAccent = boxRef.current !== undefined && WASH_LOOK === "twotone";
       void Promise.all([loadCover(url), wantAccent ? extractAccent(url) : null]).then(([img, rgb]) => {
         if (token !== artToken) return;
         cover = img;

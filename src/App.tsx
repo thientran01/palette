@@ -314,6 +314,17 @@ function ModeButton({
 /** Ordered mode ladder the anchored cluster steps through. */
 const MODE_ORDER: readonly Mode[] = ["pill", "card", "expanded"];
 
+/** Each mode's album art inside the shell: [center x, center y, side], CSS
+ * px from the shell's top-left (measured from the layouts; the art sits at
+ * the left whichever corner the player docks to). Only the widget's art
+ * bleed reads it (lib/soundfield.ts), so a few px of drift after a layout
+ * change just moves the glow's center. */
+const ART_SPOT: Record<Mode, [number, number, number]> = {
+  pill: [20, 18, 26],
+  card: [39, 39, 52],
+  expanded: [35, 35, 44],
+};
+
 /**
  * The Default launch mode (prefs → settings.json `launch_mode`) mirrored into
  * localStorage so the widget can open at it SYNCHRONOUSLY on boot. Reading it
@@ -1685,19 +1696,18 @@ function App() {
   // state and are NOT persisted — override semantics mean every launch reopens
   // at the default, not wherever it was last left.
   const [mode, setMode] = useState<Mode>(readLaunchMode);
-  // Where the shell sits in the window for this mode: the color wash
-  // centers the cover on it (Soundfield.tsx).
+  // Where the shell sits in the window for this mode, and its album art
+  // inside it: the widget's background spills the cover out from the art
+  // (Soundfield.tsx).
   const washBox = useMemo(() => {
     const w = MODE_SIZES[mode][0] - SHELL_GUTTER_PX;
     const h = MODE_SIZES[mode][1] - SHELL_GUTTER_PX;
     const inset = SHELL_GUTTER_PX / 2;
-    return {
-      // The window never resizes (WINDOW_MAX); its own size is the truth.
-      x: corner.endsWith("left") ? inset : window.innerWidth - inset - w,
-      y: corner.startsWith("top") ? inset : window.innerHeight - inset - h,
-      w,
-      h,
-    };
+    // The window never resizes (WINDOW_MAX); its own size is the truth.
+    const x = corner.endsWith("left") ? inset : window.innerWidth - inset - w;
+    const y = corner.startsWith("top") ? inset : window.innerHeight - inset - h;
+    const art = ART_SPOT[mode];
+    return { x, y, w, h, art: { x: x + art[0], y: y + art[1], size: art[2] } };
   }, [mode, corner]);
   // The idle pill has no queue seat (its toggle rides the playing pill's
   // scrim), so a queue bit carried down the ladder from card would leave a
@@ -2132,7 +2142,7 @@ function App() {
           on an opaque text plane (index.css .text-plane) so their text gets
           ClearType in the transparent window. */}
       <div className="text-plane absolute inset-0">
-      {/* The cover-to-accent gradient, under every mode's content (Soundfield.tsx,
+      {/* The widget's cover-colored background, under every mode's content (Soundfield.tsx,
           lib/soundfield.ts paintWash). */}
       <Soundfield artUrl={shownArt} box={washBox} followKey={`${mode}|${corner}`} />
       <AnimatePresence>

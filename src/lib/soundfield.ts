@@ -208,8 +208,11 @@ export function paintField(
 }
 
 /*
- * The widget's background (pill, card and expanded): a two-tone gradient,
- * not a picture. It runs corner to corner across the player, from the
+ * The widget's background (pill, card and expanded). Two looks live here;
+ * WASH_LOOK picks one. The art bleed (paintBleed, below) is on: Thien asked
+ * to see it after the two-tone gradient (2026-12-12, "can i see 1").
+ *
+ * The two-tone gradient is not a picture. It runs corner to corner across the player, from the
  * cover's overall color (saturated a little so it doesn't go muddy) to the
  * song's accent, the same color the waveform, hairline and buttons use, so
  * the background and the accent layer read as one palette. Thien picked
@@ -222,13 +225,20 @@ export function paintField(
  * Focus room's.
  */
 
-/** A box inside the window, in CSS px. */
+/** A box inside the window, in CSS px. `art`: where the album art sits in
+ * it (center and side, window px), for the art bleed. */
 export interface Box {
   x: number;
   y: number;
   w: number;
   h: number;
+  art?: { x: number; y: number; size: number };
 }
+
+/** Which look the widget wears. "bleed": the cover spills out from behind
+ * the album art and fades into the surface (option 1, 2026-12-12, "can i
+ * see 1"). "twotone": the gradient below (option 2). */
+export const WASH_LOOK: "bleed" | "twotone" = "bleed";
 
 /** The house accent (index.css --accent) for covers with none. */
 export const RESTING_ACCENT: Rgb = [168, 140, 250];
@@ -270,8 +280,8 @@ function coverAverage(cover: CanvasImageSource): Rgb | null {
   }
 }
 
-/** Paint the wash onto a canvas sized to (w, h) × `k` (device pixels). */
-export function paintWash(
+/** The two-tone gradient onto a canvas sized to (w, h) × `k`. */
+function paintTwoTone(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
@@ -299,4 +309,97 @@ export function paintWash(
   ctx.globalCompositeOperation = "source-over";
   ctx.fillStyle = rgba(surface, WASH_SURFACE_MIX);
   ctx.fillRect(0, 0, w * k, h * k);
+}
+
+/** The art bleed: a sample this coarse, so only big color areas survive. */
+export const BLEED_SAMPLE = 6;
+/** The spill's side: this many art sides, or 1.2 × the shell's height. */
+export const BLEED_SPREAD = 5;
+/** Blur radius as a share of the spill's side. */
+export const BLEED_BLUR = 0.18;
+/** The darkening laid over the spill (a near-black at this alpha). */
+export const BLEED_DARKEN = 0.5;
+/** How much of the spill is left at each distance from the art, as a share
+ * of the shell's long side: full at the art, gone by the far edge. */
+const BLEED_FADE: [number, number][] = [
+  [0, 1],
+  [0.3, 0.75],
+  [0.75, 0.12],
+  [1, 0],
+];
+
+/** The art bleed onto a canvas sized to (w, h) × `k`. The cover is blurred
+ * around the album art, so it reads as the art's own light spilling into
+ * the player, and fades out with distance into the plain surface. */
+function paintBleed(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  box: Box,
+  cover: CanvasImageSource,
+  surface: Rgb,
+  k: number,
+): void {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = rgba(surface, 1);
+  ctx.fillRect(0, 0, w * k, h * k);
+
+  // No art in this layout: center the spill on the shell's left end.
+  const art = box.art ?? { x: box.x + box.h / 2, y: box.y + box.h / 2, size: box.h * 0.6 };
+
+  const layer = document.createElement("canvas");
+  layer.width = Math.max(1, Math.round(w * k));
+  layer.height = Math.max(1, Math.round(h * k));
+  const lx = layer.getContext("2d");
+  if (!lx) return;
+  lx.setTransform(k, 0, 0, k, 0, 0);
+
+  const avg = coverAverage(cover);
+  if (avg) {
+    lx.fillStyle = rgba(avg, 1);
+    lx.fillRect(0, 0, w, h);
+  }
+  const small = document.createElement("canvas");
+  small.width = BLEED_SAMPLE;
+  small.height = BLEED_SAMPLE;
+  const sx = small.getContext("2d");
+  if (sx) {
+    sx.imageSmoothingQuality = "high";
+    sx.drawImage(cover, 0, 0, BLEED_SAMPLE, BLEED_SAMPLE);
+    const side = Math.max(art.size * BLEED_SPREAD, box.h * 1.2);
+    // Filter lengths are in canvas pixels, so the radius is scaled by hand.
+    lx.filter = `blur(${Math.max(1, Math.round(side * BLEED_BLUR * k))}px) saturate(1.6)`;
+    lx.imageSmoothingQuality = "high";
+    lx.drawImage(small, art.x - side / 2, art.y - side / 2, side, side);
+    lx.filter = "none";
+  }
+  lx.globalCompositeOperation = "source-atop";
+  lx.fillStyle = `rgba(14,12,10,${BLEED_DARKEN})`;
+  lx.fillRect(0, 0, w, h);
+
+  const reach = Math.max(box.w, box.h);
+  const fade = lx.createRadialGradient(art.x, art.y, 0, art.x, art.y, reach);
+  for (const [at, a] of BLEED_FADE) fade.addColorStop(at, `rgba(0,0,0,${a})`);
+  lx.globalCompositeOperation = "destination-in";
+  lx.fillStyle = fade;
+  lx.fillRect(0, 0, w, h);
+
+  ctx.drawImage(layer, 0, 0);
+}
+
+/** Paint the widget's background onto a canvas sized to (w, h) × `k`
+ * (device pixels), in the look WASH_LOOK names. */
+export function paintWash(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  box: Box,
+  cover: CanvasImageSource,
+  accent: Rgb | null,
+  surface: Rgb,
+  k: number,
+): void {
+  if (WASH_LOOK === "bleed") paintBleed(ctx, w, h, box, cover, surface, k);
+  else paintTwoTone(ctx, w, h, box, cover, accent, surface, k);
 }
