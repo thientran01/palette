@@ -208,10 +208,11 @@ export function paintField(
 }
 
 /*
- * The widget's color wash (pill, card and expanded): the same cover, the
- * same dimming budget, but blurred until only its color is left, so the
- * player reads as taking its color from the cover rather than showing it
- * (Thien, 2026-12-11, "just the color"). It's painted for the whole
+ * The widget's background (pill, card and expanded): the same cover and the
+ * same dimming budget as the Focus room, softly blurred. Thien first tried
+ * it blurred to just its color ("just the color", 4×4 sample, 25% blur) and
+ * found the player too dark that way: "bring the album cover back"
+ * (2026-12-11). It's painted for the whole
  * never-resizing window with the cover centered on the shell's box for the
  * current mode, so every copy (the shell's own and the expanded lyric
  * plane's) lines up by window position, like the Focus room's.
@@ -225,16 +226,13 @@ export interface Box {
   h: number;
 }
 
-/** The cover is sampled to a WASH_SAMPLE grid: four cells a side is enough
- * for where the colors sit, and nothing finer survives the blur. */
-export const WASH_SAMPLE = 4;
+/** The cover is sampled to a WASH_SAMPLE grid before the blur, as in the
+ * room. */
+export const WASH_SAMPLE = 24;
 /** Drawn this much bigger than the box's long side, centered on the box. */
 export const WASH_SCALE = 1.1;
-/** Blur radius as a share of the drawn cover's side. */
-export const WASH_BLUR = 0.25;
-/** The wash has no detail, so it's painted at 1/8 size and scaled up by
- * the image: a tiny image decodes at once and costs nothing to keep. */
-export const WASH_RES = 1 / 8;
+/** Blur radius as a share of the drawn cover's side: soft shapes stay. */
+export const WASH_BLUR = 0.04;
 
 /** Where the cover is drawn for a box: its side and top-left. */
 export function washRect(box: Box): { x: number; y: number; side: number } {
@@ -242,7 +240,7 @@ export function washRect(box: Box): { x: number; y: number; side: number } {
   return { x: box.x + (box.w - side) / 2, y: box.y + (box.h - side) / 2, side };
 }
 
-/** Paint the wash onto a canvas sized to (w, h) × WASH_RES. */
+/** Paint the wash onto a canvas sized to (w, h) × `k` (device pixels). */
 export function paintWash(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -250,8 +248,8 @@ export function paintWash(
   box: Box,
   cover: CanvasImageSource,
   surface: Rgb,
+  k: number,
 ): void {
-  const k = WASH_RES;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalCompositeOperation = "source-over";
   ctx.fillStyle = rgba(surface, 1);

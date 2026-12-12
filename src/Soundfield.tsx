@@ -25,7 +25,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { alignToWindow, type WindowAlign } from "./lib/fieldAlign";
-import { focusLayout, paintField, paintWash, WASH_RES, type Box, type Rgb } from "./lib/soundfield";
+import { focusLayout, paintField, paintWash, type Box, type Rgb } from "./lib/soundfield";
 import { isWindowShown, onWindowShown } from "./lib/windowShown";
 import { DUR } from "./lib/tokens";
 
@@ -66,9 +66,14 @@ async function fieldImage(cover: HTMLImageElement, surface: Rgb, w: number, h: n
   const ctx = c.getContext("2d", { alpha: false });
   if (!ctx) return null;
   paintField(ctx, focusLayout(w, h), cover, surface, dpr);
-  // JPEG: the grain makes a PNG several MB and slow to encode, and WebP
-  // encodes no faster. toBlob encodes in the page's idle time, so it never
-  // holds up a frame; the field just lands a beat after the cover.
+  return encode(c);
+}
+
+/** A painted canvas as a decoded object URL (null on failure). JPEG: the
+ * grain makes a PNG several MB and slow to encode, and WebP encodes no
+ * faster. toBlob encodes in the page's idle time, so it never holds up a
+ * frame; the field just lands a beat after the cover. */
+async function encode(c: HTMLCanvasElement): Promise<string | null> {
   const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/jpeg", 0.9));
   c.width = 0;
   c.height = 0;
@@ -86,16 +91,17 @@ async function fieldImage(cover: HTMLImageElement, surface: Rgb, w: number, h: n
   return url;
 }
 
-/** Paint the widget's wash for the whole window (null on failure). Tiny,
- * so it's made in one go as a data URL: nothing to decode later. */
-function washImage(cover: HTMLImageElement, surface: Rgb, w: number, h: number, box: Box): string | null {
+/** Paint the widget's background for the whole window and return it as a
+ * decoded object URL (null on failure). */
+async function washImage(cover: HTMLImageElement, surface: Rgb, w: number, h: number, box: Box): Promise<string | null> {
+  const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
   const c = document.createElement("canvas");
-  c.width = Math.max(1, Math.ceil(w * WASH_RES));
-  c.height = Math.max(1, Math.ceil(h * WASH_RES));
+  c.width = Math.max(1, Math.round(w * dpr));
+  c.height = Math.max(1, Math.round(h * dpr));
   const ctx = c.getContext("2d", { alpha: false });
   if (!ctx) return null;
-  paintWash(ctx, w, h, box, cover, surface);
-  return c.toDataURL("image/png");
+  paintWash(ctx, w, h, box, cover, surface, dpr);
+  return encode(c);
 }
 
 /** Keep `ref`'s window position published for the copies inside it
@@ -265,13 +271,10 @@ export function Soundfield({
       }
       const token = ++job;
       const washBox = boxRef.current;
-      if (washBox) {
-        const url = washImage(cover, surface, window.innerWidth, window.innerHeight, washBox);
-        if (url) show(url, swap || front < 0);
-        else hide();
-        return;
-      }
-      void fieldImage(cover, surface, el.clientWidth, el.clientHeight).then((url) => {
+      const painted = washBox
+        ? washImage(cover, surface, window.innerWidth, window.innerHeight, washBox)
+        : fieldImage(cover, surface, el.clientWidth, el.clientHeight);
+      void painted.then((url) => {
         if (token !== job) {
           if (url) URL.revokeObjectURL(url);
           return;
