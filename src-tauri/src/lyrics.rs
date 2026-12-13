@@ -43,7 +43,11 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// romanized lyrics than stall the happy path toward the full timeout.
 const UPGRADE_GRACE: Duration = Duration::from_secs(3);
 const DURATION_TOLERANCE_S: f64 = 4.0;
-const CACHE_MAX_FILES: usize = 500;
+/// About 5 KB a song, so the cap is ~25 MB on disk. It sits above the whole
+/// library a heavy listener has played (2,848 songs on one PC, 2026-12), so a song
+/// only ages out after thousands of newer ones; each eviction is a fresh
+/// LRCLIB look that can land on a different upload than the one showing.
+const CACHE_MAX_FILES: usize = 5000;
 
 /// Transport-level failure (offline, DNS, timeout) — distinct from a served
 /// 404. Callers bail early and must NOT record a miss: a Wi-Fi blip would
@@ -707,7 +711,7 @@ fn first_recheck(key: &str) -> bool {
 /// Mark a cache file as used, so the oldest-first eviction drops the songs
 /// that stopped being played rather than the ones played most. Eviction used
 /// to go by when a file was WRITTEN, so a favourite was dropped and looked up
-/// again every 500 new songs, and each fresh look could land on a different
+/// again every CACHE_MAX_FILES new songs, and each fresh look could land on a different
 /// LRCLIB upload than the one that had been showing.
 fn touch(path: &Path) {
     if let Ok(f) = std::fs::File::options().write(true).open(path) {
