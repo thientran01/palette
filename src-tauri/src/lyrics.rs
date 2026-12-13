@@ -10,6 +10,8 @@
 //! led with 3 romanized entries ahead of 4 hangul ones). Successful lookups
 //! cache to disk; misses cache in-memory per session so a track without
 //! lyrics isn't re-fetched every poll but gets another chance next launch.
+//! Only timed lyrics display, so a plain-only exact match never beats a timed
+//! search hit, and a cached plain-only answer gets one fresh look per launch.
 //! A song with a saved karaoke sync never goes back to LRCLIB: its sync
 //! keeps the exact text its words were timed to (`karaoke::saved_source`).
 
@@ -570,6 +572,86 @@ impl Drop for DriveGuard<'_> {
     }
 }
 
+/// The lookup order over LRCLIB's three answers. Hit precedence: exact >
+/// raw-title search > normalized-title search, with two carve-outs:
+///
+/// - A Latin-only TIMED exact hit gives the search `UPGRADE_GRACE` to offer an
+///   original-script candidate. The search has had the exact call's whole
+///   latency as a head start (it runs concurrently), so under LRCLIB's normal
+///   <1s answers the window never actually elapses. Apple Music's exact call
+///   almost always 404s on its "- Single"/"- EP" album suffix, so the search
+///   is on the common path and overlapping them turns a miss-then-hit from a
+///   SUM of two slow calls into a MAX.
+/// - An UNTIMED exact hit (plain lyrics only) never wins over a timed search
+///   hit. Palette only shows timed lyrics, so a plain-only exact match is as
+///   good as a miss on screen. LRCLIB often holds a newer plain-only upload
+///   under the player's exact album name next to an older timed one under a
+///   slightly different album ("Unspecial - The 4th Album" vs "Unspecial"),
+///   and the exact one used to win, hiding the timed lyrics for good.
+///
+/// `raw(Some(t))` waits up to `t` for the raw search (None = still running);
+/// `raw(None)` waits in full. `norm` is the normalized-title search, when it
+/// differs from the raw title; it runs only when nothing timed turned up and
+/// both earlier calls were SERVED (an Offline one caps the degraded-network
+/// bail at one timeout window instead of chaining a third 15s attempt).
+///
+/// A transport failure on any attempt, with nothing timed found, means we
+/// can't conclude the track has no timed lyrics: Offline, so nothing is cached
+/// or remembered as a miss. Only all-served answers settle on plain or none.
+fn lookup(
+    exact: impl FnOnce() -> Result<Option<LrclibRecord>, Offline>,
+    raw: impl FnOnce(Option<Duration>) -> Option<Result<Option<LrclibRecord>, Offline>>,
+    norm: Option<impl FnOnce() -> Result<Option<LrclibRecord>, Offline>>,
+) -> Result<Option<LrclibRecord>, Offline> {
+    let exact = exact();
+    let exact_offline = exact.is_err();
+    let mut untimed = None;
+    match exact {
+        Ok(Some(r)) if r.has_synced() => {
+            if r.has_original_script() {
+                return Ok(Some(r)); // the search worker detaches, its result unused
+            }
+            if let Some(Ok(Some(s))) = raw(Some(UPGRADE_GRACE)) {
+                if s.has_synced() && s.has_original_script() {
+                    return Ok(Some(s));
+                }
+            }
+            return Ok(Some(r));
+        }
+        Ok(Some(r)) if !r.is_empty_record() => untimed = Some(r),
+        _ => {}
+    }
+
+    // No timed exact hit; the search result now matters. Wait for it in full
+    // (it has been running alongside the exact call the whole time).
+    let raw = raw(None).unwrap_or(Err(Offline));
+    let raw_offline = raw.is_err();
+    if let Ok(Some(r)) = raw {
+        if r.has_synced() {
+            return Ok(Some(r));
+        }
+        untimed.get_or_insert(r);
+    }
+
+    let mut norm_offline = false;
+    if let (false, false, Some(norm)) = (exact_offline, raw_offline, norm) {
+        match norm() {
+            Ok(Some(r)) if r.has_synced() => return Ok(Some(r)),
+            Ok(Some(r)) => {
+                untimed.get_or_insert(r);
+            }
+            Ok(None) => {}
+            Err(Offline) => norm_offline = true,
+        }
+    }
+
+    if exact_offline || raw_offline || norm_offline {
+        Err(Offline)
+    } else {
+        Ok(untimed)
+    }
+}
+
 fn network_registry() -> &'static FetchRegistry {
     static REG: OnceLock<FetchRegistry> = OnceLock::new();
     REG.get_or_init(FetchRegistry::new)
@@ -584,11 +666,62 @@ pub fn fetch(cache_dir: &Path, artist: &str, title: &str, album: &str, duration_
     let key = key_for(artist, title, album, duration_s);
 
     let cache_file: PathBuf = cache_dir.join(format!("{key}.json"));
+    // A cached plain-only answer shows nothing (only timed lyrics display),
+    // and LRCLIB keeps gaining timed uploads, so it gets one fresh look per
+    // launch before being served again. Older builds also cached a plain
+    // exact match over a timed search hit; this heals those.
+    let mut untimed_cache = None;
     if let Ok(raw) = std::fs::read_to_string(&cache_file) {
         if let Ok(cached) = serde_json::from_str::<Lyrics>(&raw) {
-            return cached;
+            if cached.synced.is_some() || !first_recheck(&key) {
+                touch(&cache_file);
+                return cached;
+            }
+            untimed_cache = Some(cached);
         }
     }
+    let lyrics = fetch_uncached(
+        cache_dir,
+        &cache_file,
+        key,
+        (artist, title, album),
+        duration_s,
+    );
+    match untimed_cache {
+        // The fresh look found nothing timed, or couldn't reach LRCLIB: keep
+        // what was cached, untouched.
+        Some(cached) if lyrics.synced.is_none() => cached,
+        _ => lyrics,
+    }
+}
+
+/// True the first time this launch asks about `key`.
+fn first_recheck(key: &str) -> bool {
+    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    SEEN.get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key.to_string())
+}
+
+/// Mark a cache file as used, so the oldest-first eviction drops the songs
+/// that stopped being played rather than the ones played most. Eviction used
+/// to go by when a file was WRITTEN, so a favourite was dropped and looked up
+/// again every 500 new songs, and each fresh look could land on a different
+/// LRCLIB upload than the one that had been showing.
+fn touch(path: &Path) {
+    if let Ok(f) = std::fs::File::options().write(true).open(path) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+}
+
+fn fetch_uncached(
+    cache_dir: &Path,
+    cache_file: &Path,
+    key: String,
+    (artist, title, album): (&str, &str, &str),
+    duration_s: i64,
+) -> Lyrics {
     // Aged out of this cache, but a saved karaoke sync was learned on it:
     // the same text again, not a fresh LRCLIB pick that could differ.
     if let Some(synced) = cache_dir
@@ -601,7 +734,7 @@ pub fn fetch(cache_dir: &Path, artist: &str, title: &str, album: &str, duration_
         };
         if let Ok(json) = serde_json::to_string(&lyrics) {
             if std::fs::create_dir_all(cache_dir).is_ok() {
-                let _ = std::fs::write(&cache_file, json);
+                let _ = std::fs::write(cache_file, json);
                 evict_old(cache_dir);
             }
         }
@@ -617,84 +750,25 @@ pub fn fetch(cache_dir: &Path, artist: &str, title: &str, album: &str, duration_
     }
 
     network_registry().run(key.clone(), || {
-        // Any transport failure → bail WITHOUT recording a miss (offline ≠ no lyrics).
-        let lookup = || -> Result<Option<LrclibRecord>, Offline> {
-            // Start the raw-title /api/search CONCURRENTLY with the exact lookup.
-            // Apple Music's exact /api/get almost always 404s (its album carries a
-            // "- Single"/"- EP" suffix), so the search is on the common path and
-            // used to run only AFTER the exact call's full latency — overlapping
-            // them turns that miss-then-hit from a SUM into a MAX. The exact call
-            // keeps precedence; its result decides how long the search matters:
-            // an original-script exact hit returns immediately (never blocks on
-            // the heavier search), a Latin-only exact hit gives the search
-            // UPGRADE_GRACE to offer an original-script candidate (it can't be
-            // told apart from a romanized upload of a non-Latin song without the
-            // comparison), and an exact miss waits for the search in full — the
-            // search IS the answer then. The result travels over a channel so
-            // the grace wait can time out; a panicked worker drops its sender
-            // and reads as Offline, never a false miss.
-            let (tx, rx) = std::sync::mpsc::channel();
-            let (artist_owned, title_owned) = (artist.to_string(), title.to_string());
-            std::thread::spawn(move || {
-                let _ = tx.send(search(&artist_owned, &title_owned, duration_s));
-            });
-
-            // Hit precedence unchanged: exact (non-empty) > raw search > norm
-            // search — the script upgrade is the one carve-out, and a search
-            // failure or grace timeout can never lose a served exact result.
-            let exact = get_exact(artist, title, album, duration_s);
-            let exact_offline = exact.is_err();
-            let exact_hit = match exact {
-                Ok(Some(r)) if !r.is_empty_record() => Some(r),
-                _ => None,
-            };
-            if let Some(r) = exact_hit {
-                if r.has_original_script() {
-                    return Ok(Some(r)); // the search worker detaches, its result unused
-                }
-                if let Ok(Ok(Some(s))) = rx.recv_timeout(UPGRADE_GRACE) {
-                    if s.has_original_script() {
-                        return Ok(Some(s));
-                    }
-                }
-                return Ok(Some(r));
-            }
-
-            // Exact missed; the search result now matters. Wait for it in full
-            // (it has been running alongside the exact call the whole time).
-            let raw = rx.recv().unwrap_or(Err(Offline));
-            let raw_offline = raw.is_err();
-            if let Ok(Some(r)) = raw {
-                return Ok(Some(r));
-            }
-
-            // The normalized-title search is a last resort, reached only when both
-            // prior attempts SERVED a negative. Skipping it when either was Offline
-            // matches the old `?`-propagation (which bailed on the first transport
-            // error) AND caps the degraded-network bail at one timeout window
-            // instead of chaining a third sequential 15s attempt.
-            let norm = norm_title(title);
-            let norm_res = if !exact_offline && !raw_offline && !norm.is_empty() && norm != title {
-                search(artist, &norm, duration_s)
-            } else {
-                Ok(None)
-            };
-            let norm_offline = norm_res.is_err();
-            if let Ok(Some(r)) = norm_res {
-                return Ok(Some(r));
-            }
-
-            // No hit anywhere. A transport failure on ANY attempt means we can't
-            // conclude the track has no lyrics — bail without recording a miss
-            // (offline ≠ miss). Only an all-served-negative result is a real miss,
-            // which matches the old sequential `?`-propagation exactly.
-            if exact_offline || raw_offline || norm_offline {
-                Err(Offline)
-            } else {
-                Ok(None)
-            }
-        };
-        let record = match lookup() {
+        // Start the raw-title /api/search CONCURRENTLY with the exact lookup
+        // (see `lookup` for why). The result travels over a channel so the
+        // grace wait can time out; a panicked worker drops its sender and
+        // reads as Offline, never a false miss.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (artist_owned, title_owned) = (artist.to_string(), title.to_string());
+        std::thread::spawn(move || {
+            let _ = tx.send(search(&artist_owned, &title_owned, duration_s));
+        });
+        let norm = norm_title(title);
+        let record = lookup(
+            || get_exact(artist, title, album, duration_s),
+            |grace| match grace {
+                Some(wait) => rx.recv_timeout(wait).ok(),
+                None => Some(rx.recv().unwrap_or(Err(Offline))),
+            },
+            (!norm.is_empty() && norm != title).then_some(|| search(artist, &norm, duration_s)),
+        );
+        let record = match record {
             Ok(r) => r,
             // A transport failure is NOT a "no lyrics" verdict — flag it so the
             // caption can say "unavailable — offline" instead of "No synced
@@ -712,7 +786,7 @@ pub fn fetch(cache_dir: &Path, artist: &str, title: &str, album: &str, duration_
             match std::fs::create_dir_all(cache_dir) {
                 Ok(()) => {
                     if let Ok(json) = serde_json::to_string(&lyrics) {
-                        let _ = std::fs::write(&cache_file, json);
+                        let _ = std::fs::write(cache_file, json);
                     }
                     evict_old(cache_dir);
                 }
@@ -1024,6 +1098,142 @@ mod tests {
             cached_synced(&cache, "a", "b", "c", 180_000).as_deref(),
             Some(source)
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    type Answer = Result<Option<LrclibRecord>, Offline>;
+
+    /// Runs `lookup` over canned answers: (exact, raw search, norm search).
+    fn look(exact: Answer, raw: Answer, norm: Option<Answer>) -> Answer {
+        lookup(|| exact, |_| Some(raw), norm.map(|n| move || n))
+    }
+
+    fn synced_of(r: Answer) -> Option<String> {
+        match r {
+            Ok(Some(r)) => r.synced_lyrics,
+            _ => None,
+        }
+    }
+
+    // TAEYEON "Cheers" on Spotify (2026-12-12): the exact album name holds a
+    // plain-only upload, the timed one sits under "Unspecial".
+    #[test]
+    fn plain_exact_match_never_beats_a_timed_search_hit() {
+        let got = look(
+            Ok(Some(rec(None, Some("plain"), 194.0))),
+            Ok(Some(rec(Some("[00:01.00]timed"), None, 194.0))),
+            None,
+        );
+        assert_eq!(synced_of(got).as_deref(), Some("[00:01.00]timed"));
+    }
+
+    #[test]
+    fn plain_exact_match_still_kept_when_nothing_is_timed() {
+        let got = look(
+            Ok(Some(rec(None, Some("exact plain"), 148.0))),
+            Ok(Some(rec(None, Some("search plain"), 148.0))),
+            Some(Ok(None)),
+        );
+        match got {
+            Ok(Some(r)) => assert_eq!(r.plain_lyrics.as_deref(), Some("exact plain")),
+            _ => panic!("the plain exact match should be kept"),
+        }
+    }
+
+    #[test]
+    fn normalized_search_can_rescue_a_plain_exact_match() {
+        let got = look(
+            Ok(Some(rec(None, Some("plain"), 282.0))),
+            Ok(None),
+            Some(Ok(Some(rec(Some("[00:01.00]norm"), None, 282.0)))),
+        );
+        assert_eq!(synced_of(got).as_deref(), Some("[00:01.00]norm"));
+    }
+
+    // A plain answer with a search that never came back isn't a verdict: it
+    // would be cached as plain-only and hide timed lyrics found next time.
+    #[test]
+    fn plain_exact_match_with_an_unreachable_search_is_offline() {
+        let got = look(
+            Ok(Some(rec(None, Some("plain"), 148.0))),
+            Err(Offline),
+            None,
+        );
+        assert!(got.is_err());
+    }
+
+    #[test]
+    fn timed_exact_match_keeps_precedence_unless_search_has_original_script() {
+        let latin = look(
+            Ok(Some(rec(Some(ROMAJI), None, 180.0))),
+            Ok(Some(rec(Some("[00:01.00]other latin"), None, 180.0))),
+            None,
+        );
+        assert_eq!(synced_of(latin).as_deref(), Some(ROMAJI));
+        let upgraded = look(
+            Ok(Some(rec(Some(ROMAJI), None, 180.0))),
+            Ok(Some(rec(Some(HANGUL), None, 180.0))),
+            None,
+        );
+        assert_eq!(synced_of(upgraded).as_deref(), Some(HANGUL));
+    }
+
+    #[test]
+    fn all_served_misses_are_a_miss() {
+        assert!(matches!(look(Ok(None), Ok(None), Some(Ok(None))), Ok(None)));
+        assert!(look(Ok(None), Ok(None), Some(Err(Offline))).is_err());
+    }
+
+    // A plain-only cache entry gets its one fresh look per launch; with a
+    // saved sync on the key (no network needed) that look heals it.
+    #[test]
+    fn cached_plain_answer_is_looked_at_again() {
+        let root =
+            std::env::temp_dir().join(format!("pulse-lyrics-recheck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let key = key_for_ms("ra", "rb", "rc", 150_000);
+        let cache = root.join("lyrics");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(
+            cache.join(format!("{key}.json")),
+            r#"{"synced":null,"plain":"p"}"#,
+        )
+        .unwrap();
+        let source = "[00:01.00]one";
+        std::fs::create_dir_all(root.join("karaoke")).unwrap();
+        std::fs::write(
+            root.join("karaoke").join(format!("{key}.json")),
+            format!(r#"{{"v":5,"synced":"{source}","words":[{{"t":900,"text":"one"}}]}}"#),
+        )
+        .unwrap();
+        let got = fetch(&cache, "ra", "rb", "rc", 150_000);
+        assert_eq!(got.synced.as_deref(), Some(source));
+        assert_eq!(
+            cached_synced(&cache, "ra", "rb", "rc", 150_000).as_deref(),
+            Some(source)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cache_hit_counts_as_use_for_eviction() {
+        let root = std::env::temp_dir().join(format!("pulse-lyrics-touch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let key = key_for_ms("ta", "tb", "tc", 120_000);
+        let file = root.join(format!("{key}.json"));
+        std::fs::write(&file, r#"{"synced":"[00:01.00]x","plain":null}"#).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let got = fetch(&root, "ta", "tb", "tc", 120_000);
+        assert_eq!(got.synced.as_deref(), Some("[00:01.00]x"));
+        let now = std::fs::metadata(&file).unwrap().modified().unwrap();
+        assert!(now > old + Duration::from_secs(24 * 3600));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
