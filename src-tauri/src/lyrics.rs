@@ -634,17 +634,19 @@ fn lookup(
         if r.has_synced() {
             return Ok(Some(r));
         }
-        untimed.get_or_insert(r);
+        if !r.is_empty_record() {
+            untimed.get_or_insert(r);
+        }
     }
 
     let mut norm_offline = false;
     if let (false, false, Some(norm)) = (exact_offline, raw_offline, norm) {
         match norm() {
             Ok(Some(r)) if r.has_synced() => return Ok(Some(r)),
-            Ok(Some(r)) => {
+            Ok(Some(r)) if !r.is_empty_record() => {
                 untimed.get_or_insert(r);
             }
-            Ok(None) => {}
+            Ok(_) => {}
             Err(Offline) => norm_offline = true,
         }
     }
@@ -684,6 +686,7 @@ pub fn fetch(cache_dir: &Path, artist: &str, title: &str, album: &str, duration_
             untimed_cache = Some(cached);
         }
     }
+    let key_owned = key.clone();
     let lyrics = fetch_uncached(
         cache_dir,
         &cache_file,
@@ -692,20 +695,40 @@ pub fn fetch(cache_dir: &Path, artist: &str, title: &str, album: &str, duration_
         duration_s,
     );
     match untimed_cache {
-        // The fresh look found nothing timed, or couldn't reach LRCLIB: keep
-        // what was cached, untouched.
-        Some(cached) if lyrics.synced.is_none() => cached,
+        // The fresh look found nothing timed: keep serving the plain answer
+        // (a different plain upload may have replaced the file; neither
+        // displays). No verdict at all (LRCLIB unreachable, or the look gave
+        // way to a newer song's under NETWORK_CAP) hands the look back, so a
+        // later play this launch tries again.
+        Some(cached) if lyrics.synced.is_none() => {
+            let no_verdict =
+                lyrics.offline || (lyrics.is_empty() && !session_misses_contains(&key_owned));
+            if no_verdict {
+                rechecked().remove(&key_owned);
+            }
+            cached
+        }
         _ => lyrics,
     }
 }
 
-/// True the first time this launch asks about `key`.
-fn first_recheck(key: &str) -> bool {
+fn session_misses_contains(key: &str) -> bool {
+    session_misses()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(key)
+}
+
+fn rechecked() -> std::sync::MutexGuard<'static, HashSet<String>> {
     static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     SEEN.get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key.to_string())
+}
+
+/// True the first time this launch asks about `key`.
+fn first_recheck(key: &str) -> bool {
+    rechecked().insert(key.to_string())
 }
 
 /// Mark a cache file as used, so the oldest-first eviction drops the songs
