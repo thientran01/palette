@@ -7,6 +7,9 @@
  * machinery. Two type scales: "base" (the 380px expanded view) and "focus"
  * (the fullscreen takeover) — same grammar, bigger clothes.
  */
+import { useIsPresent } from "motion/react";
+import { alignToWindow, type WindowAlign } from "./lib/fieldAlign";
+import { FieldCopies } from "./Soundfield";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   BREAK_DOTS,
@@ -354,6 +357,11 @@ export function useSeatHold(np: NowPlaying | null, verdict: LyricsVerdict): bool
  * (instant), or wheel idle (this timeout — the fallback, not the only path,
  * so it can sit tighter than the old 3500ms). */
 const BROWSE_RESUME_MS = 2000;
+/** How long Focus mode's lyric plane re-places its soundfield copy every
+ * frame after it mounts or its seat starts to leave: the seat's slide and
+ * fade (Focus.tsx seatVariants) are 90–200 ms, with headroom for a busy
+ * main thread at a song change. */
+const SEAT_FOLLOW_MS = 600;
 /** Fraction of the viewport height around the live offset that counts as
  * "back at now": a wheel tick that lands inside this band while moving
  * TOWARD the live line re-latches auto-follow immediately. Toward-only, so
@@ -952,6 +960,24 @@ export function LyricsPanel({
   }, [wordLead.nudges, wordLead.leadMs]);
   const viewportRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // Focus mode's soundfield shows through the opaque plane: tell it where
+  // the plane sits (lib/fieldAlign.ts), before the first paint, and follow
+  // the room's seat while it slides in and again while it slides out.
+  const alignRef = useRef<WindowAlign | null>(null);
+  const present = useIsPresent();
+  useLayoutEffect(() => {
+    if (scale !== "focus" || !viewportRef.current) return;
+    const align = alignToWindow(viewportRef.current);
+    alignRef.current = align;
+    align.follow(SEAT_FOLLOW_MS);
+    return () => {
+      align.stop();
+      alignRef.current = null;
+    };
+  }, [scale]);
+  useLayoutEffect(() => {
+    if (!present) alignRef.current?.follow(SEAT_FOLLOW_MS);
+  }, [present]);
   const fix = useSyncExternalStore(subscribeRetime, getRetime, getRetime);
   const retimeRow = useRetimeRow(lines, leadMs, fix);
   useWordWipe(listRef, lines, idx, leadMs + wordLead.leadMs, karaoke, retimeRow);
@@ -1257,6 +1283,8 @@ export function LyricsPanel({
       className="text-plane relative min-h-0 flex-1 overflow-hidden"
       aria-label="Lyrics"
     >
+      {/* Focus mode's soundfield, under the lines (Soundfield.tsx). */}
+      {scale === "focus" && <FieldCopies />}
       <div
         ref={listRef}
         onClick={(e) => {
@@ -1337,15 +1365,21 @@ export function LyricsPanel({
        * or any filter) makes Chromium draw the lines grayscale, and on
        * Windows that is the soft, slightly blurry text Thien noticed
        * (2026-11-08). Text under an overlay keeps ClearType. The lyrics
-       * always sit on bg-surface, so this looks the same as the old mask. */}
+       * always sit on bg-surface, so this looks the same as the old mask.
+       * Over Focus mode's soundfield they paint the field instead
+       * (index.css, :root[data-soundfield]). */}
       <div
         aria-hidden
-        className={`pointer-events-none absolute inset-x-0 top-0 bg-linear-to-b from-surface to-surface/0 ${SCALE[scale].fade}`}
-      />
+        className={`lyric-edge-top pointer-events-none absolute inset-x-0 top-0 bg-linear-to-b from-surface to-surface/0 ${SCALE[scale].fade}`}
+      >
+        {scale === "focus" && <FieldCopies />}
+      </div>
       <div
         aria-hidden
-        className={`pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-surface to-surface/0 ${SCALE[scale].fade}`}
-      />
+        className={`lyric-edge-bottom pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-surface to-surface/0 ${SCALE[scale].fade}`}
+      >
+        {scale === "focus" && <FieldCopies />}
+      </div>
       {/* Word-lead caption: the one piece of feedback the nudge hotkeys
        * give. Same chip grammar AND the same per-scale top seat as the
        * return-to-now button (the focus room's ladder starts far lower).

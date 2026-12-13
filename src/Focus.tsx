@@ -74,6 +74,7 @@ import {
 } from "./Queue";
 import { ProgressBar, Transport } from "./Transport";
 import { SeparatorDot, Waveform } from "./Waveform";
+import { Soundfield } from "./Soundfield";
 import { Marquee, MarqueeGroup } from "./Marquee";
 import { IN_TAURI, type NowPlaying, type SpotifyDevice } from "./types";
 
@@ -130,6 +131,80 @@ function sameIdentity(a: NowPlaying | null, b: NowPlaying): boolean {
 // three realms — each window's own listener still owns its own document's
 // --accent; the main widget's extraction doesn't reach here).
 
+/** How long the room's cover fades from one song's art to the next. The
+ * same rung as the soundfield behind it (index.css .sf-copy), so the cover
+ * and the room change color together. It used to swap in a frame (Thien,
+ * 2026-12-12: "it also just blinks in place"). */
+const COVER_XFADE_MS = DUR[5];
+/** How long the last cover holds when the cover goes missing. On a skip the
+ * new song's art is briefly unknown; holding the old one until it lands
+ * turns glyph-then-cover into one cross-fade. A song with no art falls to
+ * the glyph after this. */
+const COVER_HOLD_MS = 1500;
+
+/** `url`, except a missing cover keeps the last one for COVER_HOLD_MS. */
+function useHeldCover(url: string | null): string | null {
+  const [held, setHeld] = useState(url);
+  useEffect(() => {
+    if (url) {
+      setHeld(url);
+      return;
+    }
+    const t = window.setTimeout(() => setHeld(null), COVER_HOLD_MS);
+    return () => window.clearTimeout(t);
+  }, [url]);
+  return url ?? held;
+}
+
+/** The room's cover: a new cover fades in over the one it replaces (App.tsx
+ * Art's grammar, at the room's slower rung). Broken art (a CDN 403/404, or
+ * AM's lagged first read) degrades to the note glyph — App and the queue
+ * rows already do this; the fullscreen room showed the ~560px broken-image
+ * icon otherwise (audit A6-7). Failure is keyed to the url itself
+ * (RowThumb's pattern), so a new url simply stops matching and retries. */
+function FocusArt({ url }: { url: string | null }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const usable = url !== null && url !== failed ? url : null;
+  const [settled, setSettled] = useState(usable);
+  useEffect(() => {
+    if (usable === settled) return;
+    if (usable === null) {
+      // Nothing to fade toward: fall to the glyph plain.
+      setSettled(null);
+      return;
+    }
+    const t = window.setTimeout(() => setSettled(usable), COVER_XFADE_MS);
+    return () => window.clearTimeout(t);
+  }, [usable, settled]);
+  const incoming = usable !== null && usable !== settled ? usable : null;
+  return (
+    <div className="art-edge grid aspect-square w-full place-items-center overflow-hidden rounded-3xl bg-surface-2 text-muted">
+      {settled ? (
+        <img
+          src={settled}
+          alt=""
+          className="h-full w-full object-cover"
+          draggable={false}
+          onError={() => setFailed(settled)}
+        />
+      ) : (
+        <MorphIcon name="note" size={44} />
+      )}
+      {incoming && (
+        <img
+          key={incoming}
+          src={incoming}
+          alt=""
+          draggable={false}
+          onError={() => setFailed(incoming)}
+          className="absolute inset-0 h-full w-full object-cover"
+          style={{ animation: `caption-in ${COVER_XFADE_MS}ms var(--ease-out-tk) both` }}
+        />
+      )}
+    </div>
+  );
+}
+
 /** The identity stack: art + metadata + the reserved lyrics-status caption
  * slot (the Gatefold graft — the block never reflows when the state
  * resolves). One stack, two seats: the lyrics room seats it left, the
@@ -143,9 +218,14 @@ function IdentityStack({
   centered,
   device,
   dx = 0,
+  art = true,
 }: {
   np: NowPlaying;
   artUrl: string | null;
+  /** false: hold the cover's place empty (the split room draws its cover
+   * on a layer of its own that doesn't ride the seat's slide; see
+   * SplitCover). */
+  art?: boolean;
   caption: string | null;
   /** The miss caption answers once, then leaves (the expanded view's
    * grammar) — when true the span fades out but stays mounted so the
@@ -163,32 +243,13 @@ function IdentityStack({
   dx?: number;
 }) {
   const align = centered ? "items-center text-center" : "items-start text-left";
-  // Broken art (a CDN 403/404, or AM's lagged first read) degrades to the note
-  // glyph — App and the queue rows already do this; the fullscreen room showed
-  // the ~560px broken-image icon otherwise (audit A6-7). Failure is keyed to
-  // the url itself (RowThumb's pattern): the img never remounts on an art-
-  // revision flip, so a new url simply stops matching failedUrl and retries.
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const showArt = artUrl !== null && artUrl !== failedUrl;
   return (
     // Width = var(--art), defined ONCE on each seat in Focus's return
     // (both seats set it identically) — the seats' stack-top math, this
     // width, and the lyric column's bottom-alignment all derive from the
     // same value, which is what makes the aligned edges exact.
     <div className={`flex w-(--art) flex-col ${align}`}>
-      <div className="art-edge grid aspect-square w-full place-items-center overflow-hidden rounded-3xl bg-surface-2 text-muted">
-        {showArt ? (
-          <img
-            src={artUrl}
-            alt=""
-            className="h-full w-full object-cover"
-            draggable={false}
-            onError={() => setFailedUrl(artUrl)}
-          />
-        ) : (
-          <MorphIcon name="note" size={44} />
-        )}
-      </div>
+      {art ? <FocusArt url={artUrl} /> : <div aria-hidden className="aspect-square w-full" />}
       {/* Keyed per track: the metadata remounts with the title beat (fast
           and plain — directional when dx says the room saw a skip). */}
       <div
@@ -277,7 +338,7 @@ export default function Focus() {
   useArtAccent(artUrl);
   // Spotify's 640px cover when connected (lib/fullCover); the accent above
   // keeps reading the GSMTC cover, a local data URL.
-  const coverUrl = useFullCover(np, artUrl);
+  const coverUrl = useHeldCover(useFullCover(np, artUrl));
   const lyrics = useLyrics(np);
   const credits = useCredits(np);
   useEffect(() => initReactive(), []);
@@ -542,8 +603,13 @@ export default function Focus() {
     <div
       key={phase}
       onContextMenu={onContextMenu}
-      className="group/focus room-in relative flex h-screen w-screen flex-col overflow-hidden bg-surface text-fg [--art:min(560px,46vh,100vh_-_660px,40vw_-_390px)] [--stack-top:calc(50vh_-_var(--art)/2_-_73px)] [--horizon-mb:calc((93vh_-_212px_-_var(--stack-top)_-_var(--art))/2)]"
+      className="group/focus room-in relative isolate flex h-screen w-screen flex-col overflow-hidden bg-surface text-fg [--art:min(560px,46vh,100vh_-_660px,40vw_-_390px)] [--stack-top:calc(50vh_-_var(--art)/2_-_73px)] [--horizon-mb:calc((93vh_-_212px_-_var(--stack-top)_-_var(--art))/2)]"
     >
+      {/* The cover-colored soundfield behind everything (Soundfield.tsx).
+          It reads the same GSMTC cover as the accent. -z-10 inside this
+          isolate root paints it over the room's bg-surface (still the
+          fallback and the light theme's fill) and under every band. */}
+      <Soundfield artUrl={artUrl} />
       {/* Corner exit: hover-revealed + the has-[:focus-visible] keyboard
           reveal (the widget's contract). The contract-bracket verb, going
           home. */}
@@ -637,6 +703,7 @@ export default function Focus() {
                       captionExpired={captionExpired}
                       centered={false}
                       device={remoteDevice}
+                      art={false}
                     />
                   </div>
                   {/* The lyric column fills the room's right side, from the
@@ -729,6 +796,32 @@ export default function Focus() {
                 </motion.div>
               )}
             </AnimatePresence>
+            {/* The split room's cover, out of the seat: a skip slides the
+                seat (title, artist, lyrics) while the cover holds still and
+                fades to the new art when it lands, as the widget's cover
+                does. Inside the seat it slid in still showing the old
+                cover (the new one lands a beat after the title) and then
+                swapped in place, which read as the slide getting stuck
+                (Thien, 2026-12-12). Same box as the seat's empty cover
+                slot; it fades with the seat on a composition change. */}
+            <AnimatePresence initial={false}>
+              {split && (
+                <motion.div
+                  key="split-cover"
+                  aria-hidden
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1, transition: swapTiming }}
+                  exit={{ opacity: 0, transition: compositionOutT }}
+                  className="pointer-events-none absolute inset-0 flex items-stretch gap-[7%] px-[10%]"
+                >
+                  <div className="flex shrink-0 flex-col pt-(--stack-top)">
+                    <div className="w-(--art)">
+                      <FocusArt url={coverUrl} />
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           {/* THE QUEUE — the room's setlist, seated AT THE LYRIC COLUMN'S
@@ -740,16 +833,19 @@ export default function Focus() {
               a setlist shouldn't) and independent of the lyric column's
               leftover width (full-column rows read as a sparse table —
               Thien, 2026-09-01). Void to the right is the room breathing,
-              same as lyrics fading out. Opaque bg-surface; opacity-only
+              same as lyrics fading out. Opacity-only
               crossfade (in 200 / out 140, visibility deferred), inert when
               hidden, always MOUNTED so scroll + the history feed survive
-              the toggle. */}
+              the toggle. No fill of its own since the soundfield
+              (2026-12-10): an opaque box read as a slab over the field, and
+              the lyrics it used to cover have unmounted by the time it's
+              fully in (the view swap's 120ms out / 40ms-delayed in). */}
           <div className="pointer-events-none absolute inset-0 z-20 flex items-stretch gap-[7%] px-[10%]">
             <div className="w-(--art) shrink-0" />
             <div
               data-focus-content
               inert={!queueOpen}
-              className={`pointer-events-auto mt-[11vh] flex h-[calc(var(--stack-top)_+_var(--art)_-_11vh)] min-w-0 max-w-[40rem] flex-1 flex-col bg-surface ${
+              className={`pointer-events-auto mt-[11vh] flex h-[calc(var(--stack-top)_+_var(--art)_-_11vh)] min-w-0 max-w-[40rem] flex-1 flex-col ${
                 queueOpen ? "view-on" : "view-off"
               }`}
             >
