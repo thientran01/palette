@@ -28,8 +28,8 @@ import { isWindowShown, onWindowShown } from "./lib/windowShown";
 import { DUR } from "./lib/tokens";
 
 /** The cross-fade between two covers' fields (index.css .sf-copy runs it
- * at --transition-duration-4; this is when the old slot may be cleared). */
-const FADE_MS = DUR[4];
+ * at --transition-duration-5; this is when the old slot may be cleared). */
+const FADE_MS = DUR[5];
 /** A first paint this soon after mount rides the room's own 200ms arrival
  * instead of fading in on top of it. */
 const ARRIVAL_MS = 150;
@@ -161,8 +161,18 @@ export function Soundfield({ artUrl }: { artUrl: string | null }) {
       });
     };
 
+    let flipFrame = 0;
+    /** A slot is waiting to turn on (`front` names it, still off). */
+    let flipping = false;
     const show = (url: string, swap: boolean) => {
       window.clearTimeout(fadeTimer);
+      cancelAnimationFrame(flipFrame);
+      if (flipping) {
+        // The last cover never got to fade in: the one still showing is
+        // the other slot, so that's the one to fade from.
+        flipping = false;
+        front = 1 - front;
+      }
       root.setAttribute("data-soundfield", "");
       if (front >= 0 && !swap) {
         // In place: same slot, new pixels.
@@ -172,22 +182,48 @@ export function Soundfield({ artUrl }: { artUrl: string | null }) {
       const prev = front;
       const next = prev < 0 ? 0 : 1 - prev;
       front = next;
-      if (prev < 0 && performance.now() - mountedAt <= ARRIVAL_MS) instant();
+      if (prev < 0 && performance.now() - mountedAt <= ARRIVAL_MS) {
+        // Rides the room's own arrival: no fade of its own.
+        instant();
+        setImage(next, url);
+        root.style.setProperty(`--sf${next}-z`, "-1");
+        root.style.setProperty(`--sf${1 - next}-z`, "-2");
+        setOn(next, true);
+        return;
+      }
+      // The incoming slot starts off and on top (a quick second skip can
+      // find it still on with an older cover: drop it without a fade, which
+      // only uncovers the current one). Its <img> copies mount with the new
+      // picture at opacity 0, and only after a frame has drawn them there
+      // does the slot turn on, so every copy runs the cross-fade. Turning it
+      // on in the same pass as the picture arrived mounted the copies
+      // straight at 1: the cover swap blinked (Thien, 2026-12-12).
+      if (urls[next]) instant();
+      setOn(next, false);
       setImage(next, url);
       root.style.setProperty(`--sf${next}-z`, "-1");
       root.style.setProperty(`--sf${1 - next}-z`, "-2");
-      setOn(next, true);
-      if (prev < 0) return;
-      fadeTimer = window.setTimeout(() => {
-        setOn(prev, false);
-        setImage(prev, null);
-      }, FADE_MS + 40);
+      flipping = true;
+      flipFrame = requestAnimationFrame(() => {
+        flipFrame = requestAnimationFrame(() => {
+          flipping = false;
+          root.removeAttribute("data-sf-instant");
+          setOn(next, true);
+          if (prev < 0) return;
+          fadeTimer = window.setTimeout(() => {
+            setOn(prev, false);
+            setImage(prev, null);
+          }, FADE_MS + 40);
+        });
+      });
     };
 
     const hide = () => {
       job++;
       if (front < 0) return;
       window.clearTimeout(fadeTimer);
+      cancelAnimationFrame(flipFrame);
+      flipping = false;
       front = -1;
       setOn(0, false);
       setOn(1, false);
@@ -272,6 +308,7 @@ export function Soundfield({ artUrl }: { artUrl: string | null }) {
       window.clearTimeout(fadeTimer);
       window.clearTimeout(resizeTimer);
       cancelAnimationFrame(instantFrame);
+      cancelAnimationFrame(flipFrame);
       setImage(0, null);
       setImage(1, null);
       for (const k of ["--sf0-on", "--sf1-on", "--sf0-z", "--sf1-z"]) root.style.removeProperty(k);

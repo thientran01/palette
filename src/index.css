@@ -162,7 +162,7 @@ html[data-opaque] {
   max-width: none;
   pointer-events: none;
   user-select: none;
-  transition: opacity var(--transition-duration-4) var(--ease-in-out-tk);
+  transition: opacity var(--transition-duration-5) var(--ease-in-out-tk);
 }
 .sf-copy[data-sf="0"] {
   opacity: var(--sf0-on, 0);
