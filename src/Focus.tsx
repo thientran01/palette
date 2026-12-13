@@ -131,6 +131,80 @@ function sameIdentity(a: NowPlaying | null, b: NowPlaying): boolean {
 // three realms — each window's own listener still owns its own document's
 // --accent; the main widget's extraction doesn't reach here).
 
+/** How long the room's cover fades from one song's art to the next. The
+ * same rung as the soundfield behind it (index.css .sf-copy), so the cover
+ * and the room change color together. It used to swap in a frame (Thien,
+ * 2026-12-12: "it also just blinks in place"). */
+const COVER_XFADE_MS = DUR[5];
+/** How long the last cover holds when the cover goes missing. On a skip the
+ * new song's art is briefly unknown; holding the old one until it lands
+ * turns glyph-then-cover into one cross-fade. A song with no art falls to
+ * the glyph after this. */
+const COVER_HOLD_MS = 1500;
+
+/** `url`, except a missing cover keeps the last one for COVER_HOLD_MS. */
+function useHeldCover(url: string | null): string | null {
+  const [held, setHeld] = useState(url);
+  useEffect(() => {
+    if (url) {
+      setHeld(url);
+      return;
+    }
+    const t = window.setTimeout(() => setHeld(null), COVER_HOLD_MS);
+    return () => window.clearTimeout(t);
+  }, [url]);
+  return url ?? held;
+}
+
+/** The room's cover: a new cover fades in over the one it replaces (App.tsx
+ * Art's grammar, at the room's slower rung). Broken art (a CDN 403/404, or
+ * AM's lagged first read) degrades to the note glyph — App and the queue
+ * rows already do this; the fullscreen room showed the ~560px broken-image
+ * icon otherwise (audit A6-7). Failure is keyed to the url itself
+ * (RowThumb's pattern), so a new url simply stops matching and retries. */
+function FocusArt({ url }: { url: string | null }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const usable = url !== null && url !== failed ? url : null;
+  const [settled, setSettled] = useState(usable);
+  useEffect(() => {
+    if (usable === settled) return;
+    if (usable === null) {
+      // Nothing to fade toward: fall to the glyph plain.
+      setSettled(null);
+      return;
+    }
+    const t = window.setTimeout(() => setSettled(usable), COVER_XFADE_MS);
+    return () => window.clearTimeout(t);
+  }, [usable, settled]);
+  const incoming = usable !== null && usable !== settled ? usable : null;
+  return (
+    <div className="art-edge grid aspect-square w-full place-items-center overflow-hidden rounded-3xl bg-surface-2 text-muted">
+      {settled ? (
+        <img
+          src={settled}
+          alt=""
+          className="h-full w-full object-cover"
+          draggable={false}
+          onError={() => setFailed(settled)}
+        />
+      ) : (
+        <MorphIcon name="note" size={44} />
+      )}
+      {incoming && (
+        <img
+          key={incoming}
+          src={incoming}
+          alt=""
+          draggable={false}
+          onError={() => setFailed(incoming)}
+          className="absolute inset-0 h-full w-full object-cover"
+          style={{ animation: `caption-in ${COVER_XFADE_MS}ms var(--ease-out-tk) both` }}
+        />
+      )}
+    </div>
+  );
+}
+
 /** The identity stack: art + metadata + the reserved lyrics-status caption
  * slot (the Gatefold graft — the block never reflows when the state
  * resolves). One stack, two seats: the lyrics room seats it left, the
@@ -164,32 +238,13 @@ function IdentityStack({
   dx?: number;
 }) {
   const align = centered ? "items-center text-center" : "items-start text-left";
-  // Broken art (a CDN 403/404, or AM's lagged first read) degrades to the note
-  // glyph — App and the queue rows already do this; the fullscreen room showed
-  // the ~560px broken-image icon otherwise (audit A6-7). Failure is keyed to
-  // the url itself (RowThumb's pattern): the img never remounts on an art-
-  // revision flip, so a new url simply stops matching failedUrl and retries.
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const showArt = artUrl !== null && artUrl !== failedUrl;
   return (
     // Width = var(--art), defined ONCE on each seat in Focus's return
     // (both seats set it identically) — the seats' stack-top math, this
     // width, and the lyric column's bottom-alignment all derive from the
     // same value, which is what makes the aligned edges exact.
     <div className={`flex w-(--art) flex-col ${align}`}>
-      <div className="art-edge grid aspect-square w-full place-items-center overflow-hidden rounded-3xl bg-surface-2 text-muted">
-        {showArt ? (
-          <img
-            src={artUrl}
-            alt=""
-            className="h-full w-full object-cover"
-            draggable={false}
-            onError={() => setFailedUrl(artUrl)}
-          />
-        ) : (
-          <MorphIcon name="note" size={44} />
-        )}
-      </div>
+      <FocusArt url={artUrl} />
       {/* Keyed per track: the metadata remounts with the title beat (fast
           and plain — directional when dx says the room saw a skip). */}
       <div
@@ -278,7 +333,7 @@ export default function Focus() {
   useArtAccent(artUrl);
   // Spotify's 640px cover when connected (lib/fullCover); the accent above
   // keeps reading the GSMTC cover, a local data URL.
-  const coverUrl = useFullCover(np, artUrl);
+  const coverUrl = useHeldCover(useFullCover(np, artUrl));
   const lyrics = useLyrics(np);
   const credits = useCredits(np);
   useEffect(() => initReactive(), []);
