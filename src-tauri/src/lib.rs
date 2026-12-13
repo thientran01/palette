@@ -532,10 +532,15 @@ async fn media_art(app: AppHandle, art_id: String) -> Option<String> {
 /// as emit_now; NO lock is held across the snapshot — the 2026-07-15 wedge
 /// held LastEmit inside a hung snapshot and this seed blocked forever behind
 /// it (a freshly opened focus window sat on the resting dot while music
-/// played). The winning branch bumps published_seq but must NOT write
-/// st.payload: the diff-suppression baseline stays "last payload actually
-/// emitted to all windows" — a single-window seed writing it would suppress
-/// the next real emit.
+/// played). A seed touches neither st.payload nor published_seq: both stay
+/// about what was actually emitted to ALL windows. Writing the payload would
+/// diff-suppress the next real emit; raising published_seq made the publish
+/// gate throw away a broadcast that started just before the seed, so every
+/// OTHER window missed it. When that broadcast was the one carrying a new
+/// cover's art_id, the position-only beats that followed kept republishing
+/// the art-less payload and the cover never appeared for the rest of the
+/// song (2026-12-11). The seeding window drops that older broadcast itself
+/// (posClock's seq gate); the others take it.
 #[tauri::command]
 async fn now_playing(app: AppHandle) -> Stamped {
     // The whole claim→snapshot→publish sequence rides off_core as ONE
@@ -553,22 +558,19 @@ async fn now_playing(app: AppHandle) -> Stamped {
             let my_seq = SEQ.fetch_add(1, Ordering::Relaxed);
             let np = media::snapshot(&app.state::<ArtCache>());
             let last = app.state::<LastEmit>();
-            let mut st = last
+            let st = last
                 .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if my_seq >= st.published_seq {
-                st.published_seq = my_seq;
                 return Stamped {
                     seq: my_seq,
                     now: np,
                 };
             }
-            // Outrun: a snapshot that STARTED after ours already published.
-            // Hand back the freshest published payload instead; fall back to
-            // our own read when nothing has ever been emitted (only reachable
-            // seed-vs-seed, where the winner's data went to a different
-            // webview's clock).
+            // Outrun: a broadcast that STARTED after ours already published.
+            // Hand back the freshest published payload instead (our own read
+            // if, somehow, nothing was kept).
             Stamped {
                 seq: st.published_seq,
                 now: st.payload.clone().unwrap_or(np),

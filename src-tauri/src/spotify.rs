@@ -895,6 +895,12 @@ fn api_call_body(
     api_call_impl(app, method, url, Some(body), "disconnected")
 }
 
+/// Whether `url` is on the Web API's own host (the trailing slash keeps
+/// look-alikes such as api.spotify.com.example out).
+fn is_web_api_url(url: &str) -> bool {
+    url.starts_with("https://api.spotify.com/")
+}
+
 /// Keep-alive agent for Web API GETs. `ureq::request` builds a fresh agent,
 /// so every call paid a new TCP + TLS handshake; discovery and search make
 /// several GETs in a row. GETs only: ureq retries an idempotent request whose
@@ -912,6 +918,13 @@ pub(crate) fn api_call_impl(
     body: Option<&serde_json::Value>,
     on_403: &'static str,
 ) -> Result<Option<serde_json::Value>, &'static str> {
+    // The bearer token only ever goes to the Web API. Paging follows the
+    // `next` link Spotify's own answer names (library.rs), so a link that
+    // points anywhere else is refused rather than handed the token.
+    if !is_web_api_url(url) {
+        log::warn!("spotify: refused a request outside api.spotify.com");
+        return Err("offline");
+    }
     let mut token = ensure_access(app)?;
     let mut refreshed = false;
     let mut waited_429 = false;
@@ -1799,9 +1812,23 @@ pub async fn spotify_search(app: AppHandle, query: String, limit: Option<u32>) -
 #[cfg(test)]
 mod tests {
     use super::{
-        after_refresh, large_image, read_matches, small_image, QueueTrack, Refreshed, Tokens,
+        after_refresh, is_web_api_url, large_image, read_matches, small_image, QueueTrack,
+        Refreshed, Tokens,
     };
     use serde_json::json;
+
+    #[test]
+    fn the_token_only_goes_to_the_web_api() {
+        assert!(is_web_api_url(
+            "https://api.spotify.com/v1/me/tracks?offset=50&limit=50"
+        ));
+        assert!(!is_web_api_url("https://api.spotify.com.example/v1/me"));
+        assert!(!is_web_api_url("http://api.spotify.com/v1/me"));
+        assert!(!is_web_api_url(
+            "https://example.com/?https://api.spotify.com/"
+        ));
+        assert!(!is_web_api_url("https://api.spotify.com@example.com/v1"));
+    }
 
     #[test]
     fn a_refresh_never_brings_back_a_session_that_ended_meanwhile() {
