@@ -711,11 +711,21 @@ fn first_recheck(key: &str) -> bool {
 /// Mark a cache file as used, so the oldest-first eviction drops the songs
 /// that stopped being played rather than the ones played most. Eviction used
 /// to go by when a file was WRITTEN, so a favourite was dropped and looked up
-/// again every CACHE_MAX_FILES new songs, and each fresh look could land on a different
-/// LRCLIB upload than the one that had been showing.
+/// again every CACHE_MAX_FILES new songs, and each fresh look could land on a
+/// different LRCLIB upload than the one that had been showing. At most once
+/// a day per file: the sync library's memo watches this file's modified time
+/// (sync_library.rs `Stamp`) and re-reads a song whose time moved.
 fn touch(path: &Path) {
+    const EVERY: Duration = Duration::from_secs(24 * 3600);
+    let now = std::time::SystemTime::now();
+    let fresh = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age < EVERY));
+    if fresh {
+        return;
+    }
     if let Ok(f) = std::fs::File::options().write(true).open(path) {
-        let _ = f.set_modified(std::time::SystemTime::now());
+        let _ = f.set_modified(now);
     }
 }
 
