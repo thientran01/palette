@@ -218,9 +218,14 @@ function IdentityStack({
   centered,
   device,
   dx = 0,
+  art = true,
 }: {
   np: NowPlaying;
   artUrl: string | null;
+  /** false: hold the cover's place empty (the split room draws its cover
+   * on a layer of its own that doesn't ride the seat's slide; see
+   * SplitCover). */
+  art?: boolean;
   caption: string | null;
   /** The miss caption answers once, then leaves (the expanded view's
    * grammar) — when true the span fades out but stays mounted so the
@@ -244,7 +249,7 @@ function IdentityStack({
     // width, and the lyric column's bottom-alignment all derive from the
     // same value, which is what makes the aligned edges exact.
     <div className={`flex w-(--art) flex-col ${align}`}>
-      <FocusArt url={artUrl} />
+      {art ? <FocusArt url={artUrl} /> : <div aria-hidden className="aspect-square w-full" />}
       {/* Keyed per track: the metadata remounts with the title beat (fast
           and plain — directional when dx says the room saw a skip). */}
       <div
@@ -698,6 +703,7 @@ export default function Focus() {
                       captionExpired={captionExpired}
                       centered={false}
                       device={remoteDevice}
+                      art={false}
                     />
                   </div>
                   {/* The lyric column fills the room's right side, from the
@@ -786,6 +792,32 @@ export default function Focus() {
                       device={remoteDevice}
                       dx={announceSuppressed ? 0 : trackDir * SLIDE_PX.content}
                     />
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+            {/* The split room's cover, out of the seat: a skip slides the
+                seat (title, artist, lyrics) while the cover holds still and
+                fades to the new art when it lands, as the widget's cover
+                does. Inside the seat it slid in still showing the old
+                cover (the new one lands a beat after the title) and then
+                swapped in place, which read as the slide getting stuck
+                (Thien, 2026-12-12). Same box as the seat's empty cover
+                slot; it fades with the seat on a composition change. */}
+            <AnimatePresence initial={false}>
+              {split && (
+                <motion.div
+                  key="split-cover"
+                  aria-hidden
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1, transition: swapTiming }}
+                  exit={{ opacity: 0, transition: compositionOutT }}
+                  className="pointer-events-none absolute inset-0 flex items-stretch gap-[7%] px-[10%]"
+                >
+                  <div className="flex shrink-0 flex-col pt-(--stack-top)">
+                    <div className="w-(--art)">
+                      <FocusArt url={coverUrl} />
+                    </div>
                   </div>
                 </motion.div>
               )}
