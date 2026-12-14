@@ -1,6 +1,6 @@
 [package]
 name = "pulse"
-version = "1.0.18"
+version = "1.0.19"
 description = "Palette — mini music player widget for Windows"
 authors = ["Thien Tran"]
 edition = "2021"

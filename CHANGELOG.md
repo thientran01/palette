@@ -8,6 +8,12 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+## [1.0.19] - 2026-12-13
+
+### Fixed
+
+- Focus mode's album-cover background now shows in the installed app. 1.0.18's security settings blocked the image it's drawn as, so the room stayed plain; test builds don't use those settings, which is why it only showed up after the release.
+
 ## [1.0.18] - 2026-12-13
 
 ### Added
