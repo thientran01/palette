@@ -80,6 +80,10 @@ async function fieldImage(cover: HTMLImageElement, surface: Rgb, w: number, h: n
   c.width = 0;
   c.height = 0;
   if (!blob) return null;
+  // A blob: URL, which the app's Content-Security-Policy (tauri.conf.json
+  // img-src) has to allow. The dev build is served by Vite with no policy,
+  // so a missing blob: only shows in a release: 1.0.18 shipped with the
+  // room plain because of it.
   const url = URL.createObjectURL(blob);
   // Decode before it's shown, so the swap never shows a blank frame.
   const img = new Image();

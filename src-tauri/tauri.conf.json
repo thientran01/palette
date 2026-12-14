@@ -39,7 +39,7 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "img-src": "'self' data: https://i.scdn.co https://*.scdn.co https://*.spotifycdn.com",
+        "img-src": "'self' data: blob: https://i.scdn.co https://*.scdn.co https://*.spotifycdn.com",
         "style-src": "'self' 'unsafe-inline'",
         "font-src": "'self'",
         "script-src": "'self'",
@@ -50,7 +50,7 @@
       },
       "devCsp": {
         "default-src": "'self'",
-        "img-src": "'self' data: https://i.scdn.co https://*.scdn.co https://*.spotifycdn.com",
+        "img-src": "'self' data: blob: https://i.scdn.co https://*.scdn.co https://*.spotifycdn.com",
         "style-src": "'self' 'unsafe-inline'",
         "font-src": "'self'",
         "script-src": "'self' 'unsafe-inline' 'unsafe-eval'",
