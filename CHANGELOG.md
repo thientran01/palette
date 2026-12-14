@@ -8,6 +8,10 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Changed
+
+- With Echora word timing on, playing a song all the way through again can now improve its timing. A song whose timing has rough spots (a line Echora couldn't time, or one Palette had to move into place) is learned again on its next full listens, up to three, and Palette keeps whichever listen came out cleaner, so the timing you have is never replaced by a worse one. Songs Echora learned before this update are also learned again once with the new fixes, and keep their current timing until then.
+
 ### Fixed
 
 - With Echora word timing on, the current line now changes when the singer actually starts it, as Echora heard it, instead of at the lyric file's time. Before, a line that came in late had its row light up early and sit waiting, so the words felt behind. Echora's "oh-oh" lines and bracketed "(oh-oh)" endings also keep Echora's own timing now, rather than an even sweep that was only there to cover for the old model.

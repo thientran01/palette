@@ -258,6 +258,10 @@ struct StoreFile {
     /// fill them in. Empty in every file a whole listen made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unheard: Vec<i64>,
+    /// Echora only: its lines that came out rough (`echora::Aligned`).
+    /// Such a sync learns again on its next whole listens.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    rough: u32,
 }
 
 /// Unheard lines stamped before this don't keep a song learning: a play
@@ -604,7 +608,7 @@ pub(crate) fn read_saved(path: &Path, synced: Option<&str>) -> Option<SavedFile>
 /// Saved under the current recipe and detail: nothing left to relearn.
 fn settled(path: &Path, file: &StoreFile) -> bool {
     if crate::echora::is_cache(path) {
-        return file.recipe == crate::echora::RECIPE;
+        return echora_settled(file);
     }
     !missing_lines(&file.unheard)
         && file.recipe == crate::vocal_preview::cache_recipe(path, recipe())
@@ -613,6 +617,15 @@ fn settled(path: &Path, file: &StoreFile) -> bool {
                 && !(acoustic::second_ear_installed()
                     && jammed_save(file.detail_v, &file.words, file.synced.as_deref()))
                 && !wants_another_listen(file.listens, &file.words)))
+}
+
+/// An Echora sync is final once it's under the current recipe and either
+/// came out clean or has had its listens. Until then each whole listen
+/// learns it again, and `commit_echora` keeps whichever is cleaner, so
+/// replaying a song can only make it better (Thien, 2026-12-14).
+fn echora_settled(file: &StoreFile) -> bool {
+    file.recipe == crate::echora::RECIPE
+        && (file.rough == 0 || file.listens.max(1) >= crate::echora::MAX_LISTENS)
 }
 
 /// An unsure line (a word under `REVIEW_BELOW`) and listens to spare.
@@ -1044,7 +1057,8 @@ fn judged_lines(words: &[Word]) -> Vec<i64> {
 /// words on screen; `has_file` still reports it missing so the next full
 /// listen relearns it.
 fn superseded(stored: &str, expected: &str) -> bool {
-    expected == acoustic::RECIPE && acoustic::EARLIER_RECIPES.contains(&stored)
+    (expected == acoustic::RECIPE && acoustic::EARLIER_RECIPES.contains(&stored))
+        || (expected == crate::echora::RECIPE && crate::echora::EARLIER_RECIPES.contains(&stored))
 }
 
 /// The detail this install writes: a song saved without the second ear
@@ -1095,6 +1109,34 @@ fn write_store(
         words: words.to_vec(),
         listens,
         unheard: unheard.to_vec(),
+        rough: 0,
+    })
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_atomic(&dir.join(format!("{key}.json")), &json)?;
+    evict_old(dir);
+    Ok(())
+}
+
+/// An Echora sync (`commit_echora`): one listen's words, how many listens
+/// it has been learned from, and how many of its lines came out rough.
+fn write_echora(
+    dir: &Path,
+    key: &str,
+    synced: &str,
+    words: &[Word],
+    listens: u32,
+    rough: u32,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let json = serde_json::to_vec(&StoreFile {
+        v: STORE_V,
+        detail_v: detail_v(),
+        recipe: crate::echora::RECIPE.to_string(),
+        synced: Some(synced.to_string()),
+        words: words.to_vec(),
+        listens,
+        unheard: Vec::new(),
+        rough,
     })
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     write_atomic(&dir.join(format!("{key}.json")), &json)?;
@@ -1944,6 +1986,7 @@ fn write_dump(
         words: words.to_vec(),
         listens: 1,
         unheard: Vec::new(),
+        rough: 0,
     })
     .map_err(to_io)?;
     write_atomic(&dir.join("words.json"), &words_json)?;
@@ -2314,8 +2357,9 @@ fn commit_recording(
     });
 }
 
-/// Echora's half of `commit_recording` (echora.rs): whole
-/// listens only, one listen per sync, no merging, no takes.
+/// Echora's half of `commit_recording` (echora.rs): whole listens only, no
+/// merging, no takes. A sync with rough lines learns again on its next
+/// whole listens (`echora_settled`); each keeps the cleaner of the two.
 fn commit_echora(
     rec: Rec,
     synced: &str,
@@ -2340,8 +2384,8 @@ fn commit_echora(
         .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
         .collect();
     let started = Instant::now();
-    let words = match crate::echora::align(&pcm, lines, map, &root.join("echora-work")) {
-        Ok(words) => words,
+    let aligned = match crate::echora::align(&pcm, lines, map, &root.join("echora-work")) {
+        Ok(aligned) => aligned,
         Err(e) => {
             sync_state(
                 &rec.key,
@@ -2352,11 +2396,13 @@ fn commit_echora(
             return;
         }
     };
+    let words = aligned.words;
     log::info!(
-        "karaoke: echora aligned {} words for {} in {:.2}s",
+        "karaoke: echora aligned {} words for {} in {:.2}s ({} rough line(s))",
         words.len(),
         rec.title,
-        started.elapsed().as_secs_f64()
+        started.elapsed().as_secs_f64(),
+        aligned.rough
     );
     if line_coverage(lines, &words) < MIN_LINE_COVERAGE {
         sync_state(
@@ -2387,7 +2433,26 @@ fn commit_echora(
         );
         return;
     }
-    if let Err(e) = write_listens(karaoke_dir, &rec.key, synced, &words, 1, &[])
+    // A sync this listen relearns: keep whichever came out cleaner (a tie
+    // goes to the new one, made by the newer rules), and count the listen.
+    let path = karaoke_dir.join(format!("{}.json", rec.key));
+    let saved = read_store(&path, Some(synced), false);
+    let (listens, words, rough) = match saved {
+        Some(old) if old.recipe == crate::echora::RECIPE && old.rough < aligned.rough => {
+            log::info!(
+                "karaoke: echora kept the saved sync of {} ({} rough line(s) vs {})",
+                rec.title,
+                old.rough,
+                aligned.rough
+            );
+            (old.listens.max(1) + 1, old.words, old.rough)
+        }
+        Some(old) if old.recipe == crate::echora::RECIPE => {
+            (old.listens.max(1) + 1, words, aligned.rough)
+        }
+        _ => (1, words, aligned.rough),
+    };
+    if let Err(e) = write_echora(karaoke_dir, &rec.key, synced, &words, listens, rough)
         .map_err(|e| e.to_string())
         .and_then(|()| crate::sync_library::complete_locked(root, &rec.key))
     {
@@ -3325,7 +3390,28 @@ mod tests {
             detail_v: 0,
             listens,
             unheard,
+            rough: 0,
         }
+    }
+
+    #[test]
+    fn a_rough_echora_sync_learns_again_until_its_listens_run_out() {
+        let echora = |recipe: &str, listens: u32, rough: u32| StoreFile {
+            recipe: recipe.into(),
+            rough,
+            ..store(Vec::new(), listens, Vec::new())
+        };
+        assert!(echora_settled(&echora(crate::echora::RECIPE, 1, 0)));
+        assert!(!echora_settled(&echora(crate::echora::RECIPE, 1, 2)));
+        assert!(!echora_settled(&echora(crate::echora::RECIPE, 2, 2)));
+        assert!(echora_settled(&echora(
+            crate::echora::RECIPE,
+            crate::echora::MAX_LISTENS,
+            2
+        )));
+        // An earlier recipe still shows, and relearns on the next listen.
+        assert!(!echora_settled(&echora("echora-700m/1", 1, 0)));
+        assert!(superseded("echora-700m/1", crate::echora::RECIPE));
     }
 
     #[test]

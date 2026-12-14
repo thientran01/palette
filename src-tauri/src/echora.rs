@@ -31,7 +31,15 @@ use std::{
 };
 
 pub const CACHE_DIR: &str = "karaoke-echora-v1";
-pub const RECIPE: &str = "echora-700m/1";
+/// `/2` (2026-12-14): bracketed and far-off lines fitted into their own
+/// row instead of left overlapping or cleared, and `rough` saved. A `/1`
+/// sync still shows; the next whole listen learns it again.
+pub const RECIPE: &str = "echora-700m/2";
+pub const EARLIER_RECIPES: &[&str] = &["echora-700m/1"];
+/// Whole listens a sync with rough lines is learned from before it's left
+/// as it is. Echora hears the same song much the same way each time, so
+/// past a few tries another listen is GPU time for nothing.
+pub const MAX_LISTENS: u32 = 3;
 const IDLE: Duration = Duration::from_secs(5 * 60);
 /// Longest wait for one reply. A cold start (model load) took ~30 s and a
 /// warm song ~8 s on Thien's PC; past this the worker is taken as hung
@@ -338,7 +346,18 @@ fn lang(lines: &[TimedLine]) -> &'static str {
 
 /// Align a whole listen. `work` is a scratch folder; the recording written
 /// there is deleted once Echora has read it.
-pub fn align(pcm: &[i16], lines: &[TimedLine], map: &TimeMap, work: &Path) -> Result<Vec<Word>> {
+/// One listen's words, and how many of its lines came out rough.
+pub struct Aligned {
+    pub words: Vec<Word>,
+    /// Lines Palette had to fix up or couldn't time: a lyric line with no
+    /// words, one placed far from its stamp (`fit_derailed`), or a whole
+    /// bracketed line that overlapped its neighbours (`fit_bracketed`).
+    /// A sync with any learns again on later whole listens, and the
+    /// listen with fewer is kept (karaoke.rs `commit_echora`).
+    pub rough: u32,
+}
+
+pub fn align(pcm: &[i16], lines: &[TimedLine], map: &TimeMap, work: &Path) -> Result<Aligned> {
     // Blank LRC lines (vocal-end stamps) carry no words. Leaving them out
     // keeps Echora's line numbers on the lines sent.
     let sent: Vec<TimedLine> = lines
@@ -448,7 +467,7 @@ fn tokens(line: &serde_json::Value) -> Vec<Tok> {
 /// syllables: a word starts with the first syllable that covers its first
 /// letter and ends with the last that overlaps it. Every token of the line
 /// is kept, so the row still reads its whole text.
-fn words(lines: &[TimedLine], out: &[serde_json::Value], map: &TimeMap) -> Vec<Word> {
+fn words(lines: &[TimedLine], out: &[serde_json::Value], map: &TimeMap) -> Aligned {
     // Recording ms → song ms through the capture's time map.
     let song =
         |ms: i64| (map.intercept_ms + (ms * HZ as i64 / 1000) as f64 * map.slope_ms).round() as i64;
@@ -473,10 +492,18 @@ fn words(lines: &[TimedLine], out: &[serde_json::Value], map: &TimeMap) -> Vec<W
     if moved > 0 {
         log::info!("karaoke: echora moved {moved} line(s) far from their LRC stamps");
     }
+    let empty = lines
+        .iter()
+        .zip(&per_line)
+        .filter(|(l, w)| w.is_empty() && l.text.chars().any(char::is_alphanumeric))
+        .count();
     let mut words: Vec<Word> = per_line.into_iter().flatten().collect();
-    fit_bracketed(lines, &mut words);
+    let squeezed = fit_bracketed(lines, &mut words);
     words.iter_mut().for_each(|w| w.echora = true);
-    words
+    Aligned {
+        words,
+        rough: (empty + moved + squeezed) as u32,
+    }
 }
 
 /// A whole line in brackets ("(Ba-da-ba-ba-ba)").
@@ -507,7 +534,8 @@ const BRACKET_SLACK_MS: i64 = 500;
 /// past the next line's keeps Echora's rhythm, moved to start on its stamp
 /// and squeezed (never stretched) to end by the next stamp. Lines that fit
 /// are left alone, so this also mends saved syncs as they're read.
-pub fn fit_bracketed(lines: &[TimedLine], words: &mut [Word]) {
+/// Returns how many lines it moved.
+pub fn fit_bracketed(lines: &[TimedLine], words: &mut [Word]) -> usize {
     let mut stamps: Vec<i64> = lines
         .iter()
         .filter(|l| !l.text.trim().is_empty())
@@ -515,6 +543,7 @@ pub fn fit_bracketed(lines: &[TimedLine], words: &mut [Word]) {
         .collect();
     stamps.sort_unstable();
     stamps.dedup();
+    let mut fitted = 0;
     for line in lines.iter().filter(|l| whole_bracketed(&l.text)) {
         let stamp = line.t;
         let Some(next) = stamps.iter().copied().find(|&t| t > stamp) else {
@@ -535,7 +564,9 @@ pub fn fit_bracketed(lines: &[TimedLine], words: &mut [Word]) {
             stamp,
             Some(next - stamp),
         );
+        fitted += 1;
     }
+    fitted
 }
 
 fn line_words(
@@ -770,7 +801,7 @@ mod tests {
         })];
         // Recording starts 1000 ms into the song.
         let map = TimeMap::from_origin(1000, HZ);
-        let w = words(&lines, &out, &map);
+        let w = words(&lines, &out, &map).words;
         assert_eq!(w.len(), 2);
         assert_eq!((w[0].t, w[0].end), (1100, Some(1400)));
         assert_eq!((w[1].t, w[1].end), (1500, Some(1900)));
@@ -793,7 +824,7 @@ mod tests {
                 {"text": "에", "start_ms": 40, "end_ms": 50}
             ]
         })];
-        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
+        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ)).words;
         assert_eq!(w.iter().map(|w| w.t).collect::<Vec<_>>(), vec![10, 30, 40]);
     }
 
@@ -834,7 +865,7 @@ mod tests {
                 {"text": "오", "start_ms": 500, "end_ms": 600, "stream": 2}
             ]),
         )];
-        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
+        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ)).words;
         let text: String = w.iter().map(|w| w.text.as_str()).collect();
         assert_eq!(text, "사랑해 (오)!");
         // The opening bracket lights with the word it opens.
@@ -858,7 +889,7 @@ mod tests {
                 {"text": "three", "start_ms": 600, "end_ms": 800}
             ]),
         )];
-        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
+        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ)).words;
         assert_eq!(w.len(), 3);
         assert_eq!((w[1].t, w[1].end), (200, Some(600)));
         assert!(!w[1].backing);
@@ -871,7 +902,7 @@ mod tests {
                 {"text": "three", "start_ms": 600, "end_ms": 800, "stream": 2}
             ]),
         )];
-        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
+        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ)).words;
         assert!(w[1].backing);
     }
 
@@ -888,7 +919,7 @@ mod tests {
                 {"text": "ness", "start_ms": 300, "end_ms": 350}
             ]),
         )];
-        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
+        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ)).words;
         let p = &w[0].points;
         assert!(p.windows(2).all(|q| q[1].t >= q[0].t));
         assert_eq!(p.first().map(|q| q.t), Some(w[0].t));
@@ -916,7 +947,9 @@ mod tests {
                 })
             })
             .collect();
-        let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
+        let aligned = words(&lines, &out, &TimeMap::from_origin(0, HZ));
+        assert_eq!(aligned.rough, 1);
+        let w = aligned.words;
         assert_eq!(w.len(), 12);
         // Kept, with its rhythm, on its stamp plus the song's usual 200 ms.
         let moved: Vec<(i64, Option<i64>)> = w
@@ -956,7 +989,7 @@ mod tests {
             // Fits its row: left alone.
             word(7000, 7200, 8500, "(Ooh)"),
         ];
-        fit_bracketed(&lines, &mut words);
+        assert_eq!(fit_bracketed(&lines, &mut words), 1);
         assert_eq!((words[1].t, words[1].end), (3000, Some(4000)));
         assert_eq!((words[2].t, words[2].end), (4000, Some(5000)));
         assert_eq!((words[3].t, words[4].t), (5000, 7200));
