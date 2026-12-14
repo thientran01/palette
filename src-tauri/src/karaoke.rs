@@ -537,6 +537,11 @@ fn load_cached(dir: &Path, key: &str, synced: Option<&str>, preview_enabled: boo
             );
             if !echora.is_empty() {
                 sync_state(key, "saved", "Echora timing.");
+                let mut echora = echora;
+                // Mends syncs saved before whole bracketed lines were fitted.
+                if let Some(synced) = synced {
+                    crate::echora::fit_bracketed(&align::parse_lrc(synced), &mut echora);
+                }
                 return echora;
             }
             return read_file_preserving(

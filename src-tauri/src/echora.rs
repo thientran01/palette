@@ -458,7 +458,14 @@ fn words(lines: &[TimedLine], out: &[serde_json::Value], map: &TimeMap) -> Vec<W
         .map(|(i, line)| {
             out.iter()
                 .find(|l| l["source_index"].as_u64() == Some(i as u64))
-                .map(|placed| line_words(line, placed, &song))
+                .map(|placed| {
+                    let mut words = line_words(line, placed, &song);
+                    // A line Echora decoded on its backing-vocal head.
+                    if placed["voice"].as_str() == Some("background") {
+                        words.iter_mut().for_each(|w| w.backing = true);
+                    }
+                    words
+                })
                 .unwrap_or_default()
         })
         .collect();
@@ -466,7 +473,77 @@ fn words(lines: &[TimedLine], out: &[serde_json::Value], map: &TimeMap) -> Vec<W
     if dropped > 0 {
         log::info!("karaoke: echora dropped {dropped} line(s) far from their LRC stamps");
     }
-    per_line.into_iter().flatten().collect()
+    let mut words: Vec<Word> = per_line.into_iter().flatten().collect();
+    fit_bracketed(lines, &mut words);
+    words
+}
+
+/// A whole line in brackets ("(Ba-da-ba-ba-ba)").
+fn whole_bracketed(text: &str) -> bool {
+    let t = text.trim();
+    let open = t.starts_with('(') || t.starts_with('（');
+    let close = t.ends_with(')') || t.ends_with('）');
+    let inner = t
+        .trim_start_matches(['(', '（'])
+        .trim_end_matches([')', '）']);
+    open && close && !inner.contains([')', '）', '(', '（'])
+}
+
+/// How far a whole bracketed line may start before its stamp or run past
+/// the next line's before `fit_bracketed` moves it.
+const BRACKET_SLACK_MS: i64 = 500;
+
+/// Echora times a whole bracketed line on its backing-vocal head and lets
+/// it overlap the lead lines around it, as backing vocals often are sung.
+/// Palette shows one line at a time and moves on at each stamp, so such a
+/// line kept filling a line or two after the song had moved on (Thien,
+/// 2026-12-14: "the current singing line is two lines ahead of where the
+/// parentheses line is"; SUN KISS's "(Ba-da-ba…)" lines all ran ~1 s late
+/// and over the next lead line). On his 360 Echora syncs, 19% of timed
+/// whole bracketed lines ended over 1 s past the next stamp (MMS: 1%).
+///
+/// A line that starts BRACKET_SLACK_MS before its stamp or ends that much
+/// past the next line's keeps Echora's rhythm, moved to start on its stamp
+/// and squeezed (never stretched) to end by the next stamp. Lines that fit
+/// are left alone, so this also mends saved syncs as they're read.
+pub fn fit_bracketed(lines: &[TimedLine], words: &mut [Word]) {
+    let mut stamps: Vec<i64> = lines
+        .iter()
+        .filter(|l| !l.text.trim().is_empty())
+        .map(|l| l.t)
+        .collect();
+    stamps.sort_unstable();
+    stamps.dedup();
+    for line in lines.iter().filter(|l| whole_bracketed(&l.text)) {
+        let stamp = line.t;
+        let Some(next) = stamps.iter().copied().find(|&t| t > stamp) else {
+            continue;
+        };
+        let mine = || words.iter().filter(|w| w.line_t == Some(stamp));
+        let (Some(s), Some(e)) = (
+            mine().map(|w| w.t).min(),
+            mine().map(|w| w.end.unwrap_or(w.t).max(w.t)).max(),
+        ) else {
+            continue;
+        };
+        if s >= stamp - BRACKET_SLACK_MS && e <= next + BRACKET_SLACK_MS {
+            continue;
+        }
+        let room = next - stamp;
+        let scale = if e > s {
+            (room as f64 / (e - s) as f64).min(1.0)
+        } else {
+            1.0
+        };
+        let fit = |x: i64| stamp + ((x - s) as f64 * scale).round() as i64;
+        for w in words.iter_mut().filter(|w| w.line_t == Some(stamp)) {
+            w.t = fit(w.t);
+            w.end = w.end.map(fit);
+            for p in &mut w.points {
+                p.t = fit(p.t);
+            }
+        }
+    }
 }
 
 fn line_words(
@@ -818,6 +895,44 @@ mod tests {
         let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
         assert!(w.iter().all(|w| w.line_t != Some(15000)));
         assert_eq!(w.len(), 10);
+    }
+
+    #[test]
+    fn a_whole_bracketed_line_fits_its_own_row() {
+        let line = |t: i64, text: &str| TimedLine {
+            t,
+            text: text.into(),
+        };
+        let lines = vec![
+            line(1000, "Sun kiss"),
+            line(3000, "(Ba-da-ba ba)"),
+            line(5000, "Next lead line"),
+            line(7000, "(Ooh)"),
+            line(9000, "End"),
+        ];
+        let word = |line_t: i64, t: i64, end: i64, text: &str| Word {
+            t,
+            end: Some(end),
+            text: text.into(),
+            line_t: Some(line_t),
+            ..Word::default()
+        };
+        let mut words = vec![
+            word(1000, 1000, 2000, "Sun "),
+            // Starts 1 s late and runs 3 s past the next stamp.
+            word(3000, 4000, 6000, "(Ba-da-ba "),
+            word(3000, 6000, 8000, "ba)"),
+            word(5000, 5000, 6000, "Next "),
+            // Fits its row: left alone.
+            word(7000, 7200, 8500, "(Ooh)"),
+        ];
+        fit_bracketed(&lines, &mut words);
+        assert_eq!((words[1].t, words[1].end), (3000, Some(4000)));
+        assert_eq!((words[2].t, words[2].end), (4000, Some(5000)));
+        assert_eq!((words[3].t, words[4].t), (5000, 7200));
+        assert!(whole_bracketed("（Ooh）"));
+        assert!(!whole_bracketed("(oh) yeah (oh)"));
+        assert!(!whole_bracketed("Sun kiss (oh)"));
     }
 
     #[test]
