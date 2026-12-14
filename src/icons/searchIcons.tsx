@@ -138,3 +138,14 @@ export function TabKeyIcon() {
     </svg>
   );
 }
+
+/** A pushpin (12px): pin a playlist to the Songs section. Filled = pinned. */
+export function PinIcon({ filled = false }: { filled?: boolean }) {
+  return (
+    <svg {...line} {...box(12)}>
+      <path d="M 3.75 1.75 L 8.25 1.75" />
+      <path d="M 4.75 1.75 L 4.75 4.75 L 2.75 7.25 L 9.25 7.25 L 7.25 4.75 L 7.25 1.75" fill={filled ? "currentColor" : "none"} />
+      <path d="M 6 7.25 L 6 10.75" />
+    </svg>
+  );
+}

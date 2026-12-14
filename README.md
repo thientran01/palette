@@ -25,11 +25,11 @@ Rebind them in **Preferences → Hotkeys**.
 ## Good to know
 
 - Apple Music can't be seeked by other apps, so seek is off for it. Spotify seeks fine. Details: [docs/smtc-support-matrix.md](docs/smtc-support-matrix.md).
-- Search has three sections (Tab moves between them): Songs, Library (Liked Songs and your playlists) and History. Search's play/queue, Library, the up-next queue, and "more like this" need Spotify (connect from the tray), and starting playback needs Spotify Premium. Spotify only lists the songs of playlists you own or collaborate on, so a followed playlist can be played but not opened. "More like this" also needs a [Last.fm API key](https://www.last.fm/api/account/create). The Spotify app is in development mode, so only allow-listed accounts can connect.
+- Search has three sections (Tab moves between them): Songs, Library (Liked Songs and your playlists) and History. With nothing typed, Songs shows picks from your history and "Your playlists": the playlists you pinned from Library (Ctrl+P), then the ones you played most recently. Search's play/queue, Library, "Your playlists" and the up-next queue need Spotify (connect from the tray), and starting playback needs Spotify Premium. Spotify only lists the songs of playlists you own or collaborate on, so a followed playlist can be played but not opened. The Spotify app is in development mode, so only allow-listed accounts can connect.
 
 ## Privacy
 
-No analytics, no telemetry, no account. Settings, play history, and lyric/karaoke caches stay in `%APPDATA%\com.thien.pulse`. Karaoke timing is computed on your machine, and song audio is never uploaded (it's only saved if you start a research recording yourself). The only network requests go to LRCLIB for lyrics, plus Spotify and Last.fm if you connect them. Clear history in **Preferences → Data**.
+No analytics, no telemetry, no account. Settings, play history, and lyric/karaoke caches stay in `%APPDATA%\com.thien.pulse`. Karaoke timing is computed on your machine, and song audio is never uploaded (it's only saved if you start a research recording yourself). The only network requests go to LRCLIB for lyrics, plus Spotify and Genius if you connect them. Clear history in **Preferences → Data**.
 
 ## Build from source
 

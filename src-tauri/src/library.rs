@@ -508,10 +508,72 @@ pub async fn spotify_play_context(
     })
 }
 
+/*
+ * Pinned playlists: the context uris the user pinned from Library, shown
+ * first in the Songs section's "Your playlists" (Search.tsx). They replaced
+ * the Last.fm "Something different" rows in Dec 2026, after Last.fm put its
+ * read API behind a paid Pro subscription. Stored as a plain list of uris in
+ * settings.json; names and covers come from the library load, so a pin for a
+ * playlist the user has since unfollowed simply doesn't render.
+ */
+const PINS_KEY: &str = "pinned_playlists";
+/// More than anyone pins; also keeps settings.json small.
+const MAX_PINS: usize = 50;
+
+/// Spotify context uris only, deduped in order, capped.
+fn clean_pins(uris: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for u in uris {
+        let u = u.trim().to_string();
+        if u.starts_with("spotify:") && u.len() <= 128 && !out.contains(&u) {
+            out.push(u);
+        }
+        if out.len() >= MAX_PINS {
+            break;
+        }
+    }
+    out
+}
+
+/// The pinned playlists, in pin order (newest pin last).
+#[tauri::command]
+pub async fn pinned_playlists(app: AppHandle) -> Vec<String> {
+    let stored = crate::settings::get_value(&app, PINS_KEY)
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+        .unwrap_or_default();
+    clean_pins(stored)
+}
+
+/// Replace the pinned list (the frontend owns the order). Returns what was
+/// stored, so the caller re-reads the truth instead of trusting its own copy.
+#[tauri::command]
+pub async fn set_pinned_playlists(app: AppHandle, uris: Vec<String>) -> Vec<String> {
+    let pins = clean_pins(uris);
+    crate::settings::set_value(&app, PINS_KEY, serde_json::json!(pins));
+    pins
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pins_keep_spotify_uris_once_in_order() {
+        let got = clean_pins(vec![
+            "spotify:playlist:a".into(),
+            " spotify:user:me:collection ".into(),
+            "https://evil.example/".into(),
+            "spotify:playlist:a".into(),
+            format!("spotify:{}", "x".repeat(200)),
+        ]);
+        assert_eq!(
+            got,
+            vec!["spotify:playlist:a", "spotify:user:me:collection"]
+        );
+        let many: Vec<String> = (0..80).map(|i| format!("spotify:playlist:{i}")).collect();
+        assert_eq!(clean_pins(many).len(), MAX_PINS);
+    }
 
     #[test]
     fn rest_offsets_pages_an_offset_list_up_to_the_cap() {

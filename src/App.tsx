@@ -1312,12 +1312,8 @@ function ExpandedView({
               line, cover over cover (Thien, 2026-07-16). Hover washes keep
               their 8px overhang, now bleeding into the px-3 gutter (all
               bg-surface, no seam). Popover/room garments keep the inset —
-              they have no header art to answer to. The sparkle nudge
-              (-mr-1 via data-sparkle) puts the persistent more-like-this
-              button's center on the 21px corner-chrome rail (ViewToggle
-              above, expand bracket below — Thien, 2026-07-16); row actions
-              stay on the content column, they're transient hover reveals. */}
-          <div className="-mx-2 flex min-h-0 flex-1 flex-col [&_[data-sparkle]]:-mr-1">
+              they have no header art to answer to. */}
+          <div className="-mx-2 flex min-h-0 flex-1 flex-col">
             <QueuePanel np={np} connected={spotifyConnected} open={queueOpen} />
           </div>
         </div>

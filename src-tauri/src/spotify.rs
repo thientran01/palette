@@ -114,12 +114,6 @@ struct Inner {
     /// app-data dir — None until init() ran.
     dir: Option<PathBuf>,
     tokens: Option<Tokens>,
-    /// The current track's uri, remembered by update_now (settled enrichment
-    /// reads, verified jump landings) — similar.rs excludes what's playing
-    /// from a more-like-this fill by it. Cleared with the tokens. (This slot
-    /// once carried a liked flag for the like heart — CUT 2026-07-12:
-    /// Spotify endpoint-blocks library writes for this app id.)
-    now_uri: Option<String>,
     /// The active playback device, but ONLY when it's a device that produces
     /// no local PC audio (a phone/speaker/etc. — never a Computer). Set by
     /// enrich_now off the same currently-playing read; drives the "Playing on
@@ -310,8 +304,8 @@ pub fn jump_active(app: &AppHandle) -> bool {
 /// then leak SET forever — a leaked `jump_in_flight` PERMANENTLY disables
 /// history ingestion and swallows every queue-aware next (lib.rs gates on
 /// `!jump_active`). Hold one for the guarded region and the reset survives the
-/// unwind (similar.rs hardened the same shape in its spawn_blocking JoinError
-/// arm; this is the RAII sibling for the straight-line call sites).
+/// unwind (the RAII sibling of a spawn_blocking JoinError arm, for the
+/// straight-line call sites).
 pub(crate) struct FlagGuard<'a>(&'a AtomicBool);
 
 impl<'a> FlagGuard<'a> {
@@ -410,7 +404,6 @@ fn clear_tokens(app: &AppHandle) {
         let mut inner = lock(&auth);
         let path = inner.dir.as_ref().map(|dir| tokens_path(dir));
         inner.tokens = None;
-        inner.now_uri = None;
         inner.active_device = None;
         inner.now_cover = None;
         path
@@ -902,7 +895,7 @@ fn is_web_api_url(url: &str) -> bool {
 }
 
 /// Keep-alive agent for Web API GETs. `ureq::request` builds a fresh agent,
-/// so every call paid a new TCP + TLS handshake; discovery and search make
+/// so every call paid a new TCP + TLS handshake; the library load and search make
 /// several GETs in a row. GETs only: ureq retries an idempotent request whose
 /// pooled connection went stale, but not a PUT/POST, so player commands keep
 /// their fresh connection.
@@ -1459,20 +1452,14 @@ fn requeue(app: &AppHandle, items: &[QueueTrack]) -> bool {
     ok
 }
 
-// ---- the current-track memory (history enrichment + similar.rs's seed) ----
+// ---- the current-track memory (history enrichment) ----
 
-/// The single writer of the current-track memory: stamp history's candidate
-/// and remember the uri. Callers hand it a track they TRUST: a settled
-/// currently-playing read (enrich_now) or a verified jump landing — never a
-/// mid-jump snapshot.
+/// Stamp history's candidate with the uri. Callers hand it a track they
+/// TRUST: a settled currently-playing read (enrich_now) or a verified jump
+/// landing — never a mid-jump snapshot. (It also remembered the uri for
+/// Last.fm's more-like-this, removed Dec 2026.)
 pub(crate) fn update_now(app: &AppHandle, t: &QueueTrack) {
     crate::history::enrich_uri(app, &t.title, &t.artist, &t.uri);
-    let auth = app.state::<SpotifyAuth>();
-    let mut inner = lock(&auth);
-    // A disconnect can race this in-flight read — its clear must win.
-    if inner.tokens.is_some() {
-        inner.now_uri = Some(t.uri.clone());
-    }
 }
 
 // ---- history enrichment + uri resolution ----
@@ -1655,8 +1642,7 @@ pub fn search_tracks(
 }
 
 /// Resolve the best-matching track by search — the path for history entries
-/// logged before enrichment existed (or from Apple Music sessions), and the
-/// track builder for more-like-this. Best match = same title (ci) + artist
+/// logged before enrichment existed (or from Apple Music sessions). Best match = same title (ci) + artist
 /// overlap, first 5 results.
 pub fn search_best(app: &AppHandle, title: &str, artist: &str) -> Option<QueueTrack> {
     let items = search_tracks(app, &format!("track:{title} artist:{artist}"), 5).ok()?;
@@ -1691,13 +1677,6 @@ pub(crate) fn playing_progress(app: &AppHandle) -> Option<(String, i64)> {
         v["item"]["uri"].as_str()?.to_owned(),
         v["progress_ms"].as_i64()?,
     ))
-}
-
-/// The current track's uri, if the enrichment has seen one.
-pub fn now_uri(app: &AppHandle) -> Option<String> {
-    let auth = app.state::<SpotifyAuth>();
-    let inner = lock(&auth);
-    inner.now_uri.clone()
 }
 
 // ---- commands ----

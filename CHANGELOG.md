@@ -8,6 +8,14 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Added
+
+- Search's Songs section shows "Your playlists" under your history picks: playlists you pin come first, then the ones you played most recently. Pin or unpin a playlist from Library with the pin button or Ctrl+P. Enter opens a playlist and Shift+Enter plays it, as in Library.
+
+### Removed
+
+- Last.fm suggestions: the "Something different" songs in Search, the "more like this" button in the queue, and the Last.fm key in Preferences. Since December 1 Last.fm only answers these requests for keys whose owner pays for Last.fm Pro, so they failed every time and only showed up while older suggestions were still saved.
+
 ## [1.0.19] - 2026-12-13
 
 ### Fixed

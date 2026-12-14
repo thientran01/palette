@@ -154,7 +154,6 @@ pub struct PrefsSeed {
     start_at_login: bool,
     hide_on_fullscreen: bool,
     spotify_connected: bool,
-    lastfm_api_key: String,
     genius_token: String,
     seen_intro: bool,
     /// Echora is set up on this PC (echora.rs), so Prefs shows its switch.
@@ -177,7 +176,6 @@ pub async fn prefs_seed(app: AppHandle) -> PrefsSeed {
         // switch; the tray label reads "Hide on fullscreen").
         hide_on_fullscreen: settings::get_bool(&app, "companion", true),
         spotify_connected: crate::spotify::connected(&app),
-        lastfm_api_key: settings::get_string(&app, "lastfm_api_key").unwrap_or_default(),
         genius_token: settings::get_string(&app, crate::credits::TOKEN_KEY).unwrap_or_default(),
         seen_intro: settings::get_bool(&app, "seenIntro", false),
         echora_available: crate::echora::available(),
@@ -192,17 +190,16 @@ pub async fn prefs_seed(app: AppHandle) -> PrefsSeed {
 /// "hotkeys", autostart): those have their own typed setters that keep the
 /// tray mirror and geometry in sync, and the generic seam must never be a
 /// back door around them.
-const SETTABLE_KEYS: [&str; 7] = [
+const SETTABLE_KEYS: [&str; 6] = [
     "reactive_separator",
     "karaoke_lyrics",
     crate::echora::SETTING,
     "launch_mode",
-    "lastfm_api_key",
     "genius_token",
     "seenIntro",
 ];
 /// Generous per-write ceiling on the serialized value — a real setting here is
-/// a bool, a short mode string, or a ~32-char API key; anything past this is a
+/// a bool, a short mode string, or a ~40-char API token; anything past this is a
 /// bloat attempt (settings.json is re-parsed on every read).
 const MAX_SETTING_BYTES: usize = 4096;
 
@@ -240,29 +237,6 @@ pub async fn set_setting(
     Ok(())
 }
 
-/// Validate a Last.fm API key against the live service (lastfm.rs). "ok" |
-/// "invalid" (key rejected) | "offline" (transport/5xx). Blocking HTTP on the
-/// dedicated pool, per the lyrics.rs/spotify.rs discipline.
-#[tauri::command]
-pub async fn test_lastfm_key(key: String) -> String {
-    tauri::async_runtime::spawn_blocking(move || crate::lastfm::validate_key(&key).to_string())
-        .await
-        .unwrap_or_else(|e| {
-            log::error!("lastfm validate task panicked: {e}");
-            "offline".to_string()
-        })
-}
-
-/// Key-presence signal — the reusable read the Connectors UI and a later
-/// phase's more-like-this gate share (having a key un-dead-ends
-/// recommendations).
-#[tauri::command]
-pub async fn lastfm_has_key(app: AppHandle) -> bool {
-    crate::settings::get_string(&app, "lastfm_api_key")
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false)
-}
-
 /// Open the rotating log dir in the OS file manager (the log plugin writes
 /// pulse.log there). Direct Rust opener call — no webview capability needed.
 #[tauri::command]
@@ -283,11 +257,7 @@ pub async fn open_data_folder(app: AppHandle) {
 /// Where a webview may send the browser: the connectors' key pages and
 /// Genius song pages (the credits' source link). A fixed allowlist rather
 /// than any URL, so a page can't use this to launch arbitrary targets.
-const LINK_PREFIXES: [&str; 3] = [
-    "https://genius.com/",
-    "https://www.last.fm/api/",
-    "https://developer.spotify.com/",
-];
+const LINK_PREFIXES: [&str; 2] = ["https://genius.com/", "https://developer.spotify.com/"];
 
 fn link_allowed(url: &str) -> bool {
     url.len() <= 512
@@ -325,7 +295,8 @@ mod link_tests {
     fn only_allowlisted_links_open() {
         assert!(link_allowed("https://genius.com/api-clients"));
         assert!(link_allowed("https://genius.com/Stayc-teddy-bear-lyrics"));
-        assert!(link_allowed("https://www.last.fm/api/account/create"));
+        // Last.fm suggestions were removed (Dec 2026), and its key page with them.
+        assert!(!link_allowed("https://www.last.fm/api/account/create"));
         assert!(link_allowed("https://developer.spotify.com/dashboard"));
         assert!(!link_allowed("https://genius.com.evil.example/"));
         assert!(!link_allowed("http://genius.com/api-clients"));

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryEntry, PlaylistSummary, QueueTrack } from "../types";
 import {
+  pinKey,
+  playlistPicks,
+  togglePin,
   dayLabel,
   daySummary,
   dayTotals,
@@ -222,5 +225,45 @@ describe("recently played sort", () => {
       "alpha",
       "delta",
     ]);
+  });
+});
+
+describe("your playlists", () => {
+  const lib = new Set(["spotify:playlist:a", "spotify:playlist:b", "spotify:playlist:c", "spotify:playlist:d"]);
+  const known = (u: string) => lib.has(u) || u.endsWith(":collection");
+
+  it("puts the newest pin first, then recently played, each once", () => {
+    expect(
+      playlistPicks(
+        ["spotify:playlist:a", "spotify:playlist:b"],
+        ["spotify:playlist:a", "spotify:album:x", "spotify:playlist:c", "spotify:playlist:d"],
+        known,
+        3,
+      ),
+    ).toEqual([
+      { uri: "spotify:playlist:b", pinned: true },
+      { uri: "spotify:playlist:a", pinned: true },
+      { uri: "spotify:playlist:c", pinned: false },
+    ]);
+  });
+
+  it("drops pins the library no longer has", () => {
+    expect(playlistPicks(["spotify:playlist:gone"], ["spotify:playlist:d"], known, 3)).toEqual([
+      { uri: "spotify:playlist:d", pinned: false },
+    ]);
+  });
+
+  it("treats every Liked Songs uri as one playlist", () => {
+    expect(pinKey("spotify:user:Me:collection")).toBe(pinKey("spotify:user:me:collection"));
+    expect(
+      playlistPicks(["spotify:user:me:collection"], ["spotify:user:Me:collection"], known, 3),
+    ).toEqual([{ uri: "spotify:user:me:collection", pinned: true }]);
+  });
+
+  it("toggles a pin on and off", () => {
+    const on = togglePin(["spotify:playlist:a"], "spotify:playlist:b");
+    expect(on).toEqual(["spotify:playlist:a", "spotify:playlist:b"]);
+    expect(togglePin(on, "spotify:playlist:a")).toEqual(["spotify:playlist:b"]);
+    expect(togglePin(["spotify:user:x:collection"], "spotify:user:y:collection")).toEqual([]);
   });
 });

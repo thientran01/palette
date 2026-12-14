@@ -52,7 +52,7 @@ impl Cache {
     /// `from_disk` answers None when the file is there but can't be read
     /// just now. That must never stand in for "no settings": the root is
     /// what the next write saves over the file, so an empty one would wipe
-    /// every other key (hotkeys, the Last.fm key).
+    /// every other key (hotkeys, the Genius token).
     fn load(&mut self, from_disk: impl FnOnce() -> Option<Value>) -> Option<&mut Value> {
         if self.root.is_none() {
             let mut root = from_disk()?;
@@ -221,7 +221,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Shared hard cap for reading a JSON HTTP response body. ureq's `into_json`
 /// has NO size limit, so a hostile or compromised endpoint could stream a
 /// multi-GB body and OOM the parse; every JSON payload the app reads (lyrics,
-/// Last.fm similars, Spotify player/token state) is a small document, so 2 MiB
+/// Spotify player/token state) is a small document, so 2 MiB
 /// clears them all with headroom.
 pub(crate) const JSON_CAP: u64 = 2 * 1024 * 1024;
 
