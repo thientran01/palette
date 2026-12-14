@@ -39,12 +39,12 @@ const IDLE: Duration = Duration::from_secs(5 * 60);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const HZ: u32 = 16_000;
 /// A line whose first word lands this much further from its LRC stamp than
-/// the song's usual offset is dropped (`drop_derailed`).
+/// the song's usual offset is moved into its own row (`fit_derailed`).
 /// Not lower: a single LRC stamp off by 1.5-2.5 s happens
 /// (docs/specs/2026-11-13-karaoke-relook.md), and Echora, which never saw
 /// it, would be right there.
 const DERAIL_MS: i64 = 3_500;
-/// Lines with words needed before `drop_derailed` trusts the usual offset.
+/// Lines with words needed before `fit_derailed` trusts the usual offset.
 const DERAIL_MIN_LINES: usize = 5;
 
 type Result<T> = std::result::Result<T, String>;
@@ -469,9 +469,9 @@ fn words(lines: &[TimedLine], out: &[serde_json::Value], map: &TimeMap) -> Vec<W
                 .unwrap_or_default()
         })
         .collect();
-    let dropped = drop_derailed(lines, &mut per_line);
-    if dropped > 0 {
-        log::info!("karaoke: echora dropped {dropped} line(s) far from their LRC stamps");
+    let moved = fit_derailed(lines, &mut per_line);
+    if moved > 0 {
+        log::info!("karaoke: echora moved {moved} line(s) far from their LRC stamps");
     }
     let mut words: Vec<Word> = per_line.into_iter().flatten().collect();
     fit_bracketed(lines, &mut words);
@@ -529,20 +529,11 @@ pub fn fit_bracketed(lines: &[TimedLine], words: &mut [Word]) {
         if s >= stamp - BRACKET_SLACK_MS && e <= next + BRACKET_SLACK_MS {
             continue;
         }
-        let room = next - stamp;
-        let scale = if e > s {
-            (room as f64 / (e - s) as f64).min(1.0)
-        } else {
-            1.0
-        };
-        let fit = |x: i64| stamp + ((x - s) as f64 * scale).round() as i64;
-        for w in words.iter_mut().filter(|w| w.line_t == Some(stamp)) {
-            w.t = fit(w.t);
-            w.end = w.end.map(fit);
-            for p in &mut w.points {
-                p.t = fit(p.t);
-            }
-        }
+        fit_into(
+            words.iter_mut().filter(|w| w.line_t == Some(stamp)),
+            stamp,
+            Some(next - stamp),
+        );
     }
 }
 
@@ -695,11 +686,14 @@ fn timed_word(
 
 /// Echora never sees the LRC's stamps, so they can check it. A line whose
 /// first lead word lands DERAIL_MS further from its stamp than the song's
-/// usual offset is most likely wrong: a loud backing vocal pulled the lead,
-/// or the LRC is missing a line or has an extra one (whole-song alignment
-/// can't tell). Its words are dropped, so it lights whole on its stamp like
-/// any line without word timing. Returns how many lines it dropped.
-fn drop_derailed(lines: &[TimedLine], per_line: &mut [Vec<Word>]) -> usize {
+/// usual offset is most likely misplaced: a loud backing vocal pulled the
+/// lead, or the LRC is missing a line or has an extra one (whole-song
+/// alignment can't tell). Its words keep Echora's rhythm, moved to start
+/// at its stamp plus the usual offset and squeezed to end by the next
+/// stamp's. (Until 2026-12-14 such lines lost their words and lit whole on
+/// the stamp; Thien: "we just straight up throw the word timing away?")
+/// Returns how many lines it moved.
+fn fit_derailed(lines: &[TimedLine], per_line: &mut [Vec<Word>]) -> usize {
     let offsets: Vec<(usize, i64)> = per_line
         .iter()
         .enumerate()
@@ -715,14 +709,43 @@ fn drop_derailed(lines: &[TimedLine], per_line: &mut [Vec<Word>]) -> usize {
     let mut sorted: Vec<i64> = offsets.iter().map(|&(_, o)| o).collect();
     sorted.sort_unstable();
     let usual = sorted[sorted.len() / 2];
-    let mut dropped = 0;
+    let mut moved = 0;
     for (i, offset) in offsets {
-        if (offset - usual).abs() > DERAIL_MS {
-            per_line[i].clear();
-            dropped += 1;
+        if (offset - usual).abs() <= DERAIL_MS {
+            continue;
+        }
+        let stamp = lines[i].t;
+        let next = lines.iter().map(|l| l.t).filter(|&t| t > stamp).min();
+        // The last line has no next stamp: it keeps its length.
+        let room = next.map(|n| n - stamp);
+        fit_into(&mut per_line[i], stamp + usual, room);
+        moved += 1;
+    }
+    moved
+}
+
+/// Moves `words` to start at `from`, keeping their rhythm, squeezed (never
+/// stretched) to last at most `room` ms.
+fn fit_into<'a>(words: impl IntoIterator<Item = &'a mut Word>, from: i64, room: Option<i64>) {
+    let mut words: Vec<&mut Word> = words.into_iter().collect();
+    let (Some(s), Some(e)) = (
+        words.iter().map(|w| w.t).min(),
+        words.iter().map(|w| w.end.unwrap_or(w.t).max(w.t)).max(),
+    ) else {
+        return;
+    };
+    let scale = match room {
+        Some(room) if e > s => (room.max(0) as f64 / (e - s) as f64).min(1.0),
+        _ => 1.0,
+    };
+    let fit = |x: i64| from + ((x - s) as f64 * scale).round() as i64;
+    for w in words.iter_mut() {
+        w.t = fit(w.t);
+        w.end = w.end.map(fit);
+        for p in &mut w.points {
+            p.t = fit(p.t);
         }
     }
-    dropped
 }
 
 #[cfg(test)]
@@ -872,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_far_from_its_stamp_is_dropped() {
+    fn a_line_far_from_its_stamp_moves_into_its_row() {
         let lines: Vec<TimedLine> = (0..6)
             .map(|i| TimedLine {
                 t: i * 5000,
@@ -893,8 +916,14 @@ mod tests {
             })
             .collect();
         let w = words(&lines, &out, &TimeMap::from_origin(0, HZ));
-        assert!(w.iter().all(|w| w.line_t != Some(15000)));
-        assert_eq!(w.len(), 10);
+        assert_eq!(w.len(), 12);
+        // Kept, with its rhythm, on its stamp plus the song's usual 200 ms.
+        let moved: Vec<(i64, Option<i64>)> = w
+            .iter()
+            .filter(|w| w.line_t == Some(15000))
+            .map(|w| (w.t, w.end))
+            .collect();
+        assert_eq!(moved, vec![(15200, Some(15500)), (15500, Some(15800))]);
     }
 
     #[test]

@@ -10,6 +10,7 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ### Fixed
 
+- With Echora word timing on, a line Echora placed a few seconds away from its lyric time no longer loses its word timing and shows as a plain line. It keeps Echora's rhythm, moved to start on its own line's time and finish before the next line. Songs that already lost lines get them back the next time you play them all the way through.
 - With Echora word timing on, a line that's all in brackets ("(Ba-da-ba-ba-ba)") no longer lags a line or two behind the song. Echora times these as backing vocals that overlap the lines around them, which a one-line-at-a-time view showed as late. They now keep Echora's rhythm but start on their own line's time and finish before the next line, including in songs Echora has already learned.
 
 ## [1.0.19] - 2026-12-13
