@@ -542,6 +542,7 @@ fn load_cached(dir: &Path, key: &str, synced: Option<&str>, preview_enabled: boo
                 if let Some(synced) = synced {
                     crate::echora::fit_bracketed(&align::parse_lrc(synced), &mut echora);
                 }
+                echora.iter_mut().for_each(|w| w.echora = true);
                 return echora;
             }
             return read_file_preserving(

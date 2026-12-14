@@ -50,6 +50,11 @@ pub struct Word {
     /// lead, so the row's cursor leaves it to its own timing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backing: bool,
+    /// Timed by Echora (echora.rs; set on its saved syncs as they're read).
+    /// The frontend then trusts its line starts over the LRC's and skips
+    /// MMS-era display patches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub echora: bool,
     /// Timed by the listener's hand, never by the aligner
     /// (karaoke/fixes.rs). Only ever set on words as they're read for
     /// display; a saved sync never carries it.

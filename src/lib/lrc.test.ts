@@ -246,6 +246,10 @@ describe("repeated vocalization phrase fallback", () => {
     expect(wordWipe(lines[1].words!, (5620 + 8610) / 2, 0)?.frac).toBeCloseTo(0.5);
     expect(attachWords(lines, [{t: 9000, end: 9100, text: "Oh-oh-oh-oh", line_t: 5620}])[1].words).toEqual(lines[1].words);
   });
+  it("takes Echora's own timing for an Oh-oh line", () => {
+    const echora = { t: 6000, end: 7200, text: "Oh-oh-oh-oh", line_t: 5620, echora: true };
+    expect(attachWords(parseLrc(source, 20000), [echora])[1].words).toEqual([echora]);
+  });
   it("leaves mixed lyrics, single ohs, and missing end boundaries acoustic", () => {
     for (const text of ["oh", "oh, my love", "love (oh-oh)", "oh-oh baby", "uh-oh", "Oh-oh-ohh"]) {
       expect(parseLrc(`[00:01.00]${text}\n[00:04.00]next`, 9000)[0].words).toBeUndefined();
@@ -269,6 +273,11 @@ describe("concurrent backing phrase attachment", () => {
     expect(once[0].words?.[0]).toEqual(words[0]);
     expect(once[0].words?.[1]).toMatchObject({t:1000,end:4000,timing:"phrase"});
     expect(attachWords(once,words)).toEqual(once);
+  });
+  it("leaves an Echora-timed backing phrase as Echora heard it", () => {
+    const source="[00:01.00]lead (oh, oh-oh)\n[00:04.00]\n[00:06.00]next";
+    const words=[{t:1100,end:2500,text:"lead ",line_t:1000,echora:true},{t:3100,end:3600,text:"(oh, oh-oh)",line_t:1000,echora:true,backing:true}];
+    expect(attachWords(parseLrc(source,9000),words)[0].words).toEqual(words);
   });
 });
 
@@ -437,6 +446,13 @@ describe("the line advances when its words start painting", () => {
   });
   it("keeps the stamp when words would leapfrog the previous line", () => {
     const leap = [lines[0], { ...lines[1], words: [w(9_000, 15_000)] }];
+    expect(wordTimedStarts(leap, 0)[1].t).toBe(15_000);
+  });
+  it("waits for an Echora line that starts after its stamp", () => {
+    const e = (t: number, line_t: number) => ({ ...w(t, line_t), echora: true });
+    const late = [lines[0], { ...lines[1], words: [e(15_800, 15_000)] }, { t: 15_500, text: "plain" }];
+    expect(wordTimedStarts(late, 160).map(s => s.t)).toEqual([9_840, 15_640, 15_640]);
+    const leap = [lines[0], { ...lines[1], words: [e(9_000, 15_000)] }];
     expect(wordTimedStarts(leap, 0)[1].t).toBe(15_000);
   });
   it("leaves break rows and unaligned lines on their stamps", () => {

@@ -475,6 +475,7 @@ fn words(lines: &[TimedLine], out: &[serde_json::Value], map: &TimeMap) -> Vec<W
     }
     let mut words: Vec<Word> = per_line.into_iter().flatten().collect();
     fit_bracketed(lines, &mut words);
+    words.iter_mut().for_each(|w| w.echora = true);
     words
 }
 
