@@ -183,9 +183,12 @@ export const VOCAL_LEAD_MS: Record<NowPlaying["player"], number> = {
  * often hears a line begin before its LRC stamp, so a long line used to stay
  * current while the next one was already filling (Thien, 2026-11-07). A row
  * becomes current at whichever comes first, its stamp or its first painted
- * word. Never later than the stamp (a late acoustic entrance keeps the
- * source time), and never at or before the previous row's start: words that
- * would leapfrog a line are implausible, so that line keeps its stamp. */
+ * word, and never at or before the previous row's start: words that would
+ * leapfrog a line are implausible, so that line keeps its stamp. MMS rows are
+ * never later than the stamp (its windows are cut at the stamps, so a late
+ * entrance is the aligner's doubt). Echora rows can be: Echora times the
+ * singing without the stamps, so its row waits for a line sung late, up to
+ * the next row's stamp. */
 export function wordTimedStarts(lines: LyricLine[], wordLeadMs: number): { t: number }[] {
   const out: { t: number }[] = [];
   let prev = Number.NEGATIVE_INFINITY;

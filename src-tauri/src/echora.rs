@@ -344,8 +344,6 @@ fn lang(lines: &[TimedLine]) -> &'static str {
     }
 }
 
-/// Align a whole listen. `work` is a scratch folder; the recording written
-/// there is deleted once Echora has read it.
 /// One listen's words, and how many of its lines came out rough.
 pub struct Aligned {
     pub words: Vec<Word>,
@@ -357,6 +355,8 @@ pub struct Aligned {
     pub rough: u32,
 }
 
+/// Align a whole listen. `work` is a scratch folder; the recording written
+/// there is deleted once Echora has read it.
 pub fn align(pcm: &[i16], lines: &[TimedLine], map: &TimeMap, work: &Path) -> Result<Aligned> {
     // Blank LRC lines (vocal-end stamps) carry no words. Leaving them out
     // keeps Echora's line numbers on the lines sent.
@@ -722,7 +722,8 @@ fn timed_word(
 /// lead, or the LRC is missing a line or has an extra one (whole-song
 /// alignment can't tell). Its words keep Echora's rhythm, moved to start
 /// at its stamp plus the usual offset and squeezed to end by the next
-/// stamp's. (Until 2026-12-14 such lines lost their words and lit whole on
+/// stamp plus that same offset, where the next line's singing usually
+/// starts. (Until 2026-12-14 such lines lost their words and lit whole on
 /// the stamp; Thien: "we just straight up throw the word timing away?")
 /// Returns how many lines it moved.
 fn fit_derailed(lines: &[TimedLine], per_line: &mut [Vec<Word>]) -> usize {
