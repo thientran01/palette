@@ -21,7 +21,6 @@ import {
   commands,
   onHistoryAppended,
   onHistoryCleared,
-  onSettingsChanged,
   onSpotifyDevice,
   onSpotifyStatus,
   onUpNextChanged,
@@ -426,17 +425,6 @@ function PlayGlyph({ size = 13 }: { size?: number }) {
     </svg>
   );
 }
-/** Four-point star — the "more like this" verb. One shape only: a satellite
- * spark blurred into noise at 13px (the sibling glyphs are two simple
- * strokes; idiomatic beats clever at this size). */
-function SparkleGlyph({ size = 13 }: { size?: number }) {
-  return (
-    <svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M 8,2.6 L 9.3,6.7 L 13.4,8 L 9.3,9.3 L 8,13.4 L 6.7,9.3 L 2.6,8 L 6.7,6.7 Z" />
-    </svg>
-  );
-}
-
 /** Artist line, with duration packed beside the name (room setlist) so a
  * far-right time column never appears. Duration is omitted at 0 / missing. */
 function RowMeta({
@@ -658,35 +646,6 @@ export function QueuePanel({
   const spotifyActive = np?.player === "spotify";
   const queueLive = connected && spotifyActive;
 
-  // more-like-this is HIDDEN without a Last.fm key (not a clickable dead-end
-  // that answers with a toast). Default hidden until the check resolves — a
-  // control that appears is calmer than one that flashes then vanishes — and
-  // re-checked when the key changes (adding one in Prefs un-hides it live).
-  const [hasKey, setHasKey] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    void commands
-      .lastfmHasKey()
-      .then((k) => {
-        if (alive) setHasKey(k);
-      })
-      .catch(() => {}); // a rejection just leaves more-like-this hidden (safe default)
-    const un = onSettingsChanged(({ key }) => {
-      if (key === "lastfm_api_key") {
-        void commands
-          .lastfmHasKey()
-          .then((k) => {
-            if (alive) setHasKey(k);
-          })
-          .catch(() => {});
-      }
-    });
-    return () => {
-      alive = false;
-      un();
-    };
-  }, []);
-
   // Quiet chip feedback (sentence case, middots, no exclamation marks).
   // holdMs covers multi-second operations (the more-like-this run): the
   // progress toast outlives the default clear and its completion toast
@@ -739,49 +698,6 @@ export function QueuePanel({
     showToast(`Queued · ${t.title}`);
   };
 
-  // ---- more-like-this (similar.rs) — the discovery seed ----
-  const [seeding, setSeeding] = useState(false);
-  // The backend appends one row per emit while a seed runs; flash each
-  // arrival so the incremental fill reads as the answer landing.
-  const prevUris = useRef<string[]>([]);
-  useEffect(() => {
-    const cur = upnext.map((t) => t.uri);
-    if (seeding) {
-      // ALL fresh uris — two emits can coalesce into one render, and the
-      // per-uri flash timers make concurrent washes safe.
-      cur.filter((u) => !prevUris.current.includes(u)).forEach(flash);
-    }
-    prevUris.current = cur;
-    // flash is stable per render and timer-based; upnext identity drives this.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [upnext, seeding]);
-  const moreLikeThis = () => {
-    // queueLive matches the button's aria-disabled gate: the control stays
-    // keyboard-focusable (a real <button>; pointer-events-none blocks the
-    // mouse but not Enter/Space), so without this a keyboard user could fire
-    // a real backend seed on a visually-disabled control (audit A7-8).
-    if (!queueLive || !np || !np.title || seeding) return;
-    setSeeding(true);
-    // Held past the default clear — the run takes seconds and a blank chip
-    // mid-run reads as a stall; the result toast replaces it.
-    showToast("Finding similar tracks…", 15_000);
-    commands
-      .moreLikeThis(np.title, np.artist)
-      .then((r) => {
-        if (r.startsWith("ok:")) {
-          const n = Number(r.slice(3)) || 0;
-          showToast(`Added ${n} similar track${n === 1 ? "" : "s"}`);
-        } else if (r === "no_data") showToast("Last.fm doesn't know this one yet");
-        else if (r === "no_matches") showToast("Couldn't match those on Spotify");
-        else if (r === "no_key") showToast("Add a Last.fm API key first");
-        else if (r === "bad_key") showToast("Last.fm rejected the API key");
-        else if (r === "disconnected") showToast("Spotify unreachable");
-        else if (r === "busy") showToast("Still finding similar tracks");
-        else showToast("Couldn't reach Last.fm");
-      })
-      .catch(() => showToast("Couldn't reach Last.fm"))
-      .finally(() => setSeeding(false));
-  };
   const playNow = (t: { uri: string; title: string; artist: string }) => {
     showToast(`Playing · ${t.title}`);
     void playTrackNow(t)
@@ -1195,32 +1111,6 @@ export function QueuePanel({
                 {toast || (queueLive && rows.length > 1 ? "Drag to reorder" : "Spotify")}
               </span>
             </>
-          )}
-          {/* More-like-this: fills the list with Last.fm-similar tracks for
-              the CURRENT track — seated where its output lands. HIDDEN without a
-              Last.fm key (an enabled button whose only answer is "add a key" is a
-              dead-end, 1.0 ship-blocker); with a key it disables in place when
-              the queue gate is closed or a run is in flight. */}
-          {hasKey && (
-            <button
-              type="button"
-              // The expanded garment nudges this onto the corner-chrome rail
-              // via [&_[data-sparkle]] (App.tsx queue layer) — the sparkle is
-              // persistent chrome there and must share the ViewToggle/bracket
-              // vertical line (Thien, 2026-07-16).
-              data-sparkle
-              aria-label={np?.title ? `More like ${np.title}` : "More like this"}
-              title={np?.title ? `More like ${np.title}` : "More like this"}
-              aria-disabled={!queueLive || !np?.title || seeding || undefined}
-              onClick={moreLikeThis}
-              className={`ml-auto grid ${s.btn} shrink-0 place-items-center rounded-md [transition:color_140ms_var(--ease-out-tk),background-color_140ms_var(--ease-out-tk),opacity_140ms_var(--ease-out-tk),scale_90ms_var(--ease-out-tk)] ${
-                !queueLive || !np?.title || seeding
-                  ? "pointer-events-none text-muted opacity-30"
-                  : "text-fg hover:bg-fg/10 active:scale-95"
-              }`}
-            >
-              <SparkleGlyph size={s.glyph} />
-            </button>
           )}
         </div>
 

@@ -6,8 +6,8 @@
  * chosen for being rested (days to months old), so nearly every pick misses
  * it and falls back to a Spotify search for its cover. Those lookups were
  * cached in memory only, so every app start, every new day-block and every
- * refresh paid up to four Spotify searches before the history rows (and the
- * discovery fetch behind them) could appear.
+ * refresh paid up to four Spotify searches before the history rows could
+ * appear.
  *
  * This keeps the found cover urls across restarts (localStorage), and
  * `withinBudget` lets the rows land on time when Spotify is slow: covers

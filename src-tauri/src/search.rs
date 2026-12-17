@@ -35,7 +35,7 @@ pub const LABEL: &str = "search";
 /// between Raycast and the first cut's 560×420 (Thien's live call,
 /// 2026-07-12 — "too small and hard to read"); the type/row scale in
 /// Search.tsx steps up with it. Height seats the empty state EXACTLY — 7
-/// rows (4 history + 3 discovery) + 2 section headers, no clipped 7th row
+/// rows (4 history + 3 playlists) + 2 section headers, no clipped 7th row
 /// (Thien's live call, 2026-07-16); measured chrome: 24 gutter + 2 border +
 /// 56 search row + 37 section strip (26 tabs + 10 + 1 border) + 12 list
 /// padding + 2×31 headers + 7×52 rows + 30 note = 586 (554 before the

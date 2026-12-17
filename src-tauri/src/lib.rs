@@ -9,7 +9,6 @@ mod focus;
 mod history;
 mod karaoke;
 mod keyhook;
-mod lastfm;
 mod library;
 mod loopback;
 mod lyrics;
@@ -19,7 +18,6 @@ mod presence;
 mod search;
 pub mod separation;
 mod settings;
-mod similar;
 mod spotify;
 mod spotify_jump;
 mod sync_library;
@@ -1363,6 +1361,8 @@ pub fn run() {
             library::spotify_search_playlists,
             library::spotify_play_context,
             library::spotify_now_context,
+            library::pinned_playlists,
+            library::set_pinned_playlists,
             focus::focus_open,
             focus::focus_close,
             focus::focus_warm,
@@ -1373,8 +1373,6 @@ pub fn run() {
             prefs::close_prefs,
             prefs::prefs_seed,
             prefs::set_setting,
-            prefs::test_lastfm_key,
-            prefs::lastfm_has_key,
             credits::song_credits,
             credits::test_genius_token,
             prefs::open_logs,
@@ -1393,8 +1391,6 @@ pub fn run() {
             upnext::upnext_add,
             upnext::upnext_remove,
             upnext::upnext_move,
-            similar::more_like_this,
-            similar::discovery_picks,
             dock::set_window_size,
             dock::set_hit_size,
             dock::start_drag,

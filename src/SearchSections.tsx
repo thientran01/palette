@@ -32,6 +32,7 @@ import {
   matchRank,
   matchSongs,
   norm,
+  playlistPicks,
   playlistSubtitle,
   playTime,
   restOfLog,
@@ -376,6 +377,33 @@ function targetItem(t: OpenTarget, right?: string): Item {
     right,
     open: t,
   };
+}
+
+/** Whether `t` can be pinned: Liked Songs, or a playlist in the library
+ * (a public search hit would vanish from the pins the next time it loads). */
+export function pinnable(lib: Library, t: OpenTarget): boolean {
+  return t.kind === "liked" || lib.playlists.some((p) => p.uri === t.uri);
+}
+
+/** The Songs section's "Your playlists" rows (searchLibrary.playlistPicks):
+ * pinned first, then recently played, the playing one marked. */
+export function playlistPickItems(
+  lib: Library,
+  pins: readonly string[],
+  now: NowContext | null,
+  max: number,
+): Item[] {
+  if (lib.status !== "ok") return [];
+  const byUri = new Map(lib.playlists.map((p) => [p.uri, p]));
+  const recent = now?.context_uri ? [now.context_uri, ...lib.recent] : lib.recent;
+  const known = (uri: string) => uri.endsWith(":collection") || byUri.has(uri);
+  const items = playlistPicks(pins, recent, known, max).map(({ uri, pinned }) => {
+    const p = byUri.get(uri);
+    const t = p ? playlistTarget(p, p.mine) : likedTarget(lib);
+    return { ...targetItem(t, pinned ? "Pinned" : "Played recently"), key: `pick:${t.uri}` };
+  });
+  if (items.length) items[0].header = "Your playlists";
+  return markPlaying(items, now);
 }
 
 /** The Library list. No query: Liked Songs, your playlists, then the ones

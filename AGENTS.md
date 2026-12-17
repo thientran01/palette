@@ -13,7 +13,7 @@ Before opening a PR, run what CI runs: `npm run build`, `npm test`, and `cargo t
 - `src/lib/posClock.ts` is the only owner of playback position.
 - Never trust a command's return value (SMTC or Spotify). Re-read state to verify.
 - Never `PUT play uris` into a live Spotify context, because it kills the context.
-- The Last.fm key is personal and must never be a constant. The repo is public.
+- API keys and tokens (the Genius token) are personal and must never be constants. The repo is public.
 - Write config through `settings.rs`. Never overwrite `settings.json` wholesale.
 - Listen for an event Rust sends with `emit_to` through `listenHere` (`src/lib/listenHere.ts`). A plain `listen()` also hears every other window's `emit_to`.
 - A new window label must be added to `src-tauri/capabilities/default.json`, or that window gets no IPC and nothing reports it.

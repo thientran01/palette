@@ -511,20 +511,6 @@ fn mutate<R>(app: &AppHandle, f: impl FnOnce(&mut Inner) -> R) -> R {
     out
 }
 
-/// Current list uris, in order — similar.rs's dedupe read.
-pub fn uris(app: &AppHandle) -> Vec<String> {
-    let upnext = app.state::<UpNext>();
-    let inner = lock(&upnext);
-    inner.list.iter().map(|t| t.uri.clone()).collect()
-}
-
-/// Programmatic append (the more-like-this feeder) — the same emit+persist
-/// mutate path as the frontend's add, one item per call so rows arrive
-/// incrementally.
-pub fn append(app: &AppHandle, item: QueueTrack) {
-    mutate(app, |inner| inner.list.push(item));
-}
-
 /// An append was accepted but play-now could not establish a safe path. Keep
 /// the managed front pending rather than POSTing a second copy at track end.
 /// Called while play-now holds the feeder gate.

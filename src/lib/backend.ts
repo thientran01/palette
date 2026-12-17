@@ -203,19 +203,13 @@ if (!IN_TAURI) {
  * otherwise connected so the queue surface is iterable at plain `/`. */
 const SPOTIFY_OFF =
   !IN_TAURI && new URLSearchParams(window.location.search).get("spotify") === "off";
-/** `?similar=<status>` forces moreLikeThis to answer that status (no_data /
- * no_key / offline …) so every toast is preview-reachable. */
-const SIMILAR_FORCE = IN_TAURI
-  ? null
-  : new URLSearchParams(window.location.search).get("similar");
-/** `?discovery=<status>` forces discoveryPicks to answer that status
- * (no_key / no_data / offline / disconnected) so the search window's
- * "Something different" fallbacks are preview-reachable. */
-const DISCOVERY_FORCE = IN_TAURI
-  ? null
-  : new URLSearchParams(window.location.search).get("discovery");
-
 let mockSpotifyConnected = !SPOTIFY_OFF;
+/** Preview pins: `?pins=0` starts with none; otherwise one playlist is
+ * pinned so the Songs section's "Your playlists" shows both kinds. */
+let mockPins: string[] =
+  !IN_TAURI && new URLSearchParams(window.location.search).get("pins") === "0"
+    ? []
+    : ["spotify:playlist:mock-1"];
 const mockSpotifyListeners = new Set<(s: SpotifyStatus) => void>();
 
 function mockStatus(): SpotifyStatus {
@@ -879,7 +873,6 @@ export interface PrefsSeed {
   start_at_login: boolean;
   hide_on_fullscreen: boolean;
   spotify_connected: boolean;
-  lastfm_api_key: string;
   genius_token: string;
   seen_intro: boolean;
   /** Echora is set up on this PC (echora.rs): show its switch. */
@@ -941,10 +934,6 @@ const mockSettings = {
   launch_mode: "card",
   start_at_login: false,
   hide_on_fullscreen: true,
-  // Non-empty so the search window's discovery section + the queue's
-  // more-like-this button are previewable by default; ?discovery=<status>
-  // and ?similar=<status> still force each fallback.
-  lastfm_api_key: "mock-lastfm-key",
   genius_token: "mock-genius-token",
   seen_intro: false,
   hotkeys: MOCK_HOTKEYS.map((h) => ({ ...h })),
@@ -1352,6 +1341,18 @@ export const commands = {
       recent_contexts: [MOCK_PLAYLISTS[3].uri, MOCK_PLAYLISTS[6].uri, MOCK_PLAYLISTS[4].uri],
     };
   },
+  /** Playlist context uris pinned to the Songs section, in pin order
+   * (library.rs). */
+  async pinnedPlaylists(): Promise<string[]> {
+    if (IN_TAURI) return invoke<string[]>("pinned_playlists");
+    return [...mockPins];
+  },
+  /** Replace the pinned list; answers what was actually stored. */
+  async setPinnedPlaylists(uris: string[]): Promise<string[]> {
+    if (IN_TAURI) return invoke<string[]>("set_pinned_playlists", { uris });
+    mockPins = [...new Set(uris)];
+    return [...mockPins];
+  },
   /** Liked Songs, newest first (library.rs). */
   async spotifyLiked(): Promise<TracksResult> {
     if (IN_TAURI) return invoke<TracksResult>("spotify_liked");
@@ -1450,67 +1451,6 @@ export const commands = {
     if (!IN_TAURI) return true;
     return invoke<boolean>("focus_shown");
   },
-  /** Fill up-next with Last.fm-similar tracks for the current track
-   * (similar.rs). Statuses: ok:<n> | no_matches | no_data | no_key | busy |
-   * disconnected | offline. Rows land incrementally via "upnext-changed". */
-  async moreLikeThis(title: string, artist: string): Promise<string> {
-    if (!IN_TAURI) {
-      void title;
-      void artist;
-      if (!mockSpotifyConnected) return "disconnected";
-      if (SIMILAR_FORCE) return SIMILAR_FORCE;
-      // Ring tracks not already queued arrive one at a time, mirroring the
-      // backend's per-add emits (the arrival-flash choreography's driver).
-      const current = mockQueueTrack(MOCK_TRACKS[mockTrack]).uri;
-      const candidates = MOCK_TRACKS.map(mockQueueTrack).filter(
-        (t) => t.uri !== current && !mockUpNext.some((q) => q.uri === t.uri),
-      );
-      candidates.forEach((t, i) => {
-        window.setTimeout(() => {
-          // Push-time dedupe, like the backend's per-add uris re-read.
-          if (mockUpNext.some((q) => q.uri === t.uri)) return;
-          mockUpNext.push(t);
-          mockUpNextChanged();
-        }, 300 * (i + 1));
-      });
-      await new Promise((r) => setTimeout(r, 300 * candidates.length + 150));
-      return candidates.length ? `ok:${candidates.length}` : "no_data";
-    }
-    return invoke<string>("more_like_this", { title, artist });
-  },
-  /** Resolve Last.fm-similar tracks for the given played seeds, minus the
-   * `exclude` set (normalized `artist(U+0001)title` keys of the history pool) —
-   * the search window's "Something different" rows. Unlike moreLikeThis this
-   * RETURNS the picks (never queues). Statuses: ok | no_key | bad_key |
-   * disconnected | offline | no_data | busy. */
-  async discoveryPicks(
-    seeds: { title: string; artist: string }[],
-    exclude: string[],
-  ): Promise<{ status: string; picks: { seed_title: string; track: QueueTrack }[] }> {
-    if (!IN_TAURI) {
-      if (!mockSpotifyConnected) return { status: "disconnected", picks: [] };
-      if (mockSettings.lastfm_api_key.trim().length === 0) return { status: "no_key", picks: [] };
-      if (DISCOVERY_FORCE) return { status: DISCOVERY_FORCE, picks: [] };
-      // Suggest from the search extras (deliberately NOT in the mock history
-      // ring), minus anything the caller already excluded — the same
-      // normalized key the backend/Search.tsx use.
-      const norm = (artist: string, title: string) =>
-        `${artist.trim().toLowerCase()}\u0001${title.trim().toLowerCase()}`;
-      const ex = new Set(exclude);
-      const seedTitle = seeds[0]?.title ?? "your library";
-      const picks = MOCK_SEARCH_EXTRAS.filter((t) => !ex.has(norm(t.artist, t.title)))
-        .slice(0, 3)
-        .map((t) => ({ seed_title: seedTitle, track: mockQueueTrack(t) }));
-      // A breath of latency so the progressive fill (history first, then
-      // discovery below) is preview-visible.
-      await new Promise((r) => setTimeout(r, 600));
-      return { status: picks.length ? "ok" : "no_data", picks };
-    }
-    return invoke<{ status: string; picks: { seed_title: string; track: QueueTrack }[] }>(
-      "discovery_picks",
-      { seeds, exclude },
-    );
-  },
   /** Search-resolve a uri for a history row that was never enriched
    * (pre-enrichment entries, Apple Music listens). Null = no match. */
   async spotifyResolveUri(title: string, artist: string): Promise<string | null> {
@@ -1546,7 +1486,6 @@ export const commands = {
         start_at_login: mockSettings.start_at_login,
         hide_on_fullscreen: mockSettings.hide_on_fullscreen,
         spotify_connected: mockSpotifyConnected,
-        lastfm_api_key: mockSettings.lastfm_api_key,
         genius_token: mockSettings.genius_token,
         seen_intro: mockSettings.seen_intro,
         echora_available: false,
@@ -1628,14 +1567,6 @@ export const commands = {
       mockSettings.hide_on_fullscreen = enabled;
     }
   },
-  /** Validate a Last.fm key against the service. "ok" | "invalid" | "offline". */
-  async testLastfmKey(key: string): Promise<string> {
-    if (!IN_TAURI) {
-      await new Promise((r) => setTimeout(r, 500));
-      return key.trim() ? "ok" : "invalid";
-    }
-    return invoke<string>("test_lastfm_key", { key });
-  },
   /** Validate a Genius client access token. "ok" | "invalid" | "offline". */
   async testGeniusToken(token: string): Promise<string> {
     if (!IN_TAURI) {
@@ -1658,11 +1589,6 @@ export const commands = {
       return { status: "ok", rows, url: "https://genius.com/The-boyz-savior-lyrics" };
     }
     return invoke<SongCredits>("song_credits", { artist, title });
-  },
-  /** Whether a Last.fm key is present (the reusable gate signal). */
-  async lastfmHasKey(): Promise<boolean> {
-    if (!IN_TAURI) return mockSettings.lastfm_api_key.trim().length > 0;
-    return invoke<boolean>("lastfm_has_key");
   },
   /** Wipe play history + thumbnails. */
   async clearHistory(): Promise<boolean> {

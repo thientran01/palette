@@ -8,12 +8,16 @@
  * Esc / blur / background click dismiss.
  *
  * The empty state answers "what do you want to hear?" in two sections: "From
- * your history" (up to four resurfacing picks over the local play log) and
- * "Something different" (up to three Last.fm-similar discoveries, gated on a
- * Last.fm key + Spotify, filled in below the history rows). Both rotate on a
- * day-block seed — stable within a sitting, fresh a few times a day, never a
- * per-summon shuffle. Default content, not a feature surface: verbs live on
- * rows, not on the chrome.
+ * your history" (up to four resurfacing picks over the local play log, rotated
+ * on a day-block seed — stable within a sitting, fresh a few times a day,
+ * never a per-summon shuffle) and "Your playlists" (up to three: the ones
+ * pinned from Library, then the most recently played). Default content, not a
+ * feature surface: verbs live on rows, not on the chrome.
+ *
+ * "Your playlists" replaced Last.fm's "Something different" in Dec 2026:
+ * Last.fm put every read method behind a paid Pro subscription on
+ * 2026-12-01, so the suggestions failed on every request and only showed at
+ * all while an earlier answer was cached (Thien chose to turn them off).
  *
  * Realm notes (this is the codebase's first second window): this module
  * runs in its own JS realm — its own backend listeners, no reactive vote
@@ -37,15 +41,14 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { commands, onHistoryCleared, onSearchSection, onSearchShown } from "./lib/backend";
 import { RowThumb, useSpotifyStatus } from "./Queue";
 import { playNowNote } from "./lib/playNowStatus";
-import { browserStorage, createDiscoveryCache } from "./lib/discoveryCache";
-import { nextSection, SECTIONS } from "./lib/searchLibrary";
+import { browserStorage } from "./lib/browserStorage";
+import { nextSection, pinKey, SECTIONS, togglePin } from "./lib/searchLibrary";
 import { createArtCache, withinBudget } from "./lib/historyArt";
 import {
   aggregate,
   createShownMemory,
   DAY_MS,
   pickResurfaced,
-  RESURFACE_MIN_MS,
   type Agg,
 } from "./lib/resurface";
 import { SpotifyConnectButton } from "./SpotifyConnectButton";
@@ -54,6 +57,7 @@ import {
   EnterKeyIcon,
   HistoryIcon,
   LibraryIcon,
+  PinIcon,
   PlayIcon,
   SearchIcon,
   ShiftKeyIcon,
@@ -72,6 +76,8 @@ import {
   useHistoryList,
   useHistoryThumbs,
   isPlayingTarget,
+  pinnable,
+  playlistPickItems,
   useLibrary,
   useNowContext,
   useOpenedTracks,
@@ -149,8 +155,7 @@ async function resolveUri(row: SearchRow): Promise<string | null> {
  * afternoon / evening, local time). Rotation is per day-PART now, not per day
  * — the picks feel curated and hold within a sitting, but the list has arcs
  * across the day. Still zero per-summon randomness (a shuffle read as a bug;
- * a dated pick reads as curation). Drives history rotation, discovery seeds,
- * and the discovery cache key — one integer explains all the freshness.
+ * a dated pick reads as curation). Drives the history rotation.
  * The day component derives from LOCAL midnight to match the local hour
  * buckets — a raw epoch-day rolls at UTC midnight (4-5pm PT), which injected
  * a phantom mid-block reshuffle (quick-review catch, 2026-07-16). */
@@ -161,95 +166,24 @@ function blockSeed(now: number): number {
   return localDay * 3 + (h < 12 ? 0 : h < 18 ? 1 : 2);
 }
 
-/** The exclude-key contract shared with similar.rs's `norm_key`: a track's
- * dedupe identity is its lowercased, trimmed `artist‹U+0001›title`. Keep the
- * two in lockstep — a drift silently stops "different" from meaning un-played.
- * The separator is the ESCAPE sequence, never a literal control byte: an
- * invisible U+0001 in source fooled three review agents into reporting the
- * contract broken (quick-review, 2026-07-16), and no formatter/copy-paste
- * can be trusted to preserve it. */
-function discoveryKey(artist: string, title: string): string {
-  return `${artist.trim().toLowerCase()}\u0001${title.trim().toLowerCase()}`;
-}
-
-/** Up to four discovery seeds, rotated by the day-block so suggestions refresh
- * a few times a day, each from a different artist so two seeds don't pull the
- * same artist's neighborhood. The backend walks them in order and stops once
- * it has enough picks, so the later seeds only cost anything when the earlier
- * ones come up dry (a most-played seed's neighbors are often all already
- * played — similar.rs). */
-const SEED_COUNT = 4;
-function pickSeeds(pool: Agg[], seed: number): { title: string; artist: string }[] {
-  const top = pool.slice(0, 10);
-  if (!top.length) return [];
-  const a = top[seed % top.length];
-  const seeds = [{ title: a.title, artist: a.artist }];
-  const artists = new Set([a.artist.trim().toLowerCase()]);
-  const start = (seed * 7 + 3) % top.length;
-  for (let i = 0; i < top.length && seeds.length < SEED_COUNT; i++) {
-    const c = top[(start + i) % top.length];
-    const artist = c.artist.trim().toLowerCase();
-    if (artists.has(artist)) continue;
-    artists.add(artist);
-    seeds.push({ title: c.title, artist: c.artist });
-  }
-  return seeds;
-}
-
-/** Discovery rows keyed by day-block, kept across restarts (see
- * lib/discoveryCache), so a re-summon inside a block is network-free; a new
- * block misses (≤3 fetch rounds/day). Only successful ("ok") fetches are
- * cached. */
-const discoveryCache = createDiscoveryCache<SearchRow>(browserStorage());
-
-/** Wait before the one automatic retry of a failed discovery fetch. */
-const DISCOVERY_RETRY_MS = 1500;
-
-/** The quiet line a discovery fetch that came back empty-handed leaves, so
- * the section doesn't just vanish after its skeleton ("sometimes it just
- * doesn't load", Thien, 2026-11-06). Null = say nothing: the gated statuses
- * (no key, Spotify disconnected) are already explained elsewhere. */
-function discoveryFailureNote(status: string | null): string | null {
-  switch (status) {
-    case null:
-    case "offline":
-    case "busy":
-      return "Couldn't load suggestions. Press ↑ to try again";
-    case "bad_key":
-      return "Last.fm rejected the API key";
-    case "no_data":
-      return "No new suggestions right now";
-    default:
-      return null;
-  }
-}
-
 /** What the section has shown this day-block, so refreshes move on. */
 const resurfaceShown = createShownMemory(browserStorage());
-/** The discovery seed pool keeps its old scope: the newest plays, not the
- * all-time list, so "Something different" leans on what you're into now. */
-const DISCOVERY_POOL_LISTENS = 600;
+/** Rows in "Your playlists". With four history rows that is the 7×52 the
+ * born-at-size window seats (search.rs). */
+const PLAYLIST_PICKS = 3;
 
 /** The "From your history" section: up to four resurfacing picks over the
  * whole local play log, each with a short reason label (lib/resurface).
  * The summon set (refreshN 0) is the block's stable, dated set; a refresh
  * excludes everything shown this block, so it brings songs not seen yet.
- * Returns the picks (rows without covers yet), one cover lookup per row
- * (`art`, already started), AND the discovery seed pool + every played
- * track, so discovery reuses the scan instead of re-reading history. */
+ * Returns the picks (rows without covers yet) and one cover lookup per row
+ * (`art`, already started). */
 async function computeResurfaced(
   now: number,
   refreshN = 0,
-): Promise<{ rows: SearchRow[]; art: Promise<string | null>[]; pool: Agg[]; played: Agg[] }> {
+): Promise<{ rows: SearchRow[]; art: Promise<string | null>[] }> {
   const listens = await historyLog.sync();
-  // Every track the log has seen (any listen, even below the pick floor) —
-  // the exclude source for discovery, so "different" means genuinely un-played.
   const played = aggregate(listens, now);
-  const recent = aggregate(listens.slice(0, DISCOVERY_POOL_LISTENS), now).filter(
-    (t) => t.ms >= RESURFACE_MIN_MS,
-  );
-  const rested = recent.filter((t) => now - t.last > DAY_MS);
-  const pool = (rested.length ? rested : recent).slice().sort((a, b) => b.ms - a.ms);
 
   const block = blockSeed(now);
   const shown = refreshN === 0 ? new Set<string>() : resurfaceShown.get(block);
@@ -276,7 +210,7 @@ async function computeResurfaced(
     uri: p.agg.uri,
     reason: p.reason,
   }));
-  return { rows, art: picks.map((p) => artForHistory(p.agg)), pool, played };
+  return { rows, art: picks.map((p) => artForHistory(p.agg)) };
 }
 
 /** Spotify covers found for history picks, kept across restarts (successes
@@ -317,7 +251,7 @@ function RowFlash() {
 }
 
 /** A ghost of one result row — shown where real rows will land while a fetch
- * runs (discovery fill and first search results), so the wait fills its space
+ * runs (first search results, Library loading), so the wait fills its space
  * with the shape of the answer instead of a void. Geometry mirrors the real
  * row exactly (h-52, 32px thumb, gap-3 px-3.5, reason bar flush right → in-place
  * swap, zero shift); widths stagger so three read as content, not a grid.
@@ -360,8 +294,8 @@ function SkeletonRow({ index, reason = false }: { index: number; reason?: boolea
           style={{ width: artistW, ...col(1) }}
         />
       </span>
-      {/* Only the discovery wait promises a reason label — search results
-          never carry one, so their ghosts must not either. */}
+      {/* Only a wait for labeled rows promises a reason label — search
+          results never carry one, so their ghosts must not either. */}
       {reason && (
         <span
           className="skeleton-pulse h-[8px] shrink-0 rounded-full bg-fg/5"
@@ -392,7 +326,7 @@ function HintKey({ children }: { children: React.ReactNode }) {
   );
 }
 
-type HintKeyName = "enter" | "shift" | "esc";
+type HintKeyName = "enter" | "shift" | "esc" | "pin";
 /** The hint run for Library and History: Raycast's footer grammar, as in
  * the Songs row — verb first, then its key(s), hairlines between groups. */
 function SectionHints({ verbs }: { verbs: [string, HintKeyName][] }) {
@@ -410,12 +344,26 @@ function SectionHints({ verbs }: { verbs: [string, HintKeyName][] }) {
           <EnterKeyIcon />
         </HintKey>
       </span>
+    ) : k === "pin" ? (
+      <span className="flex items-center gap-[3px]">
+        <HintKey>
+          <span className="px-[2px] text-[10.5px] leading-none">Ctrl</span>
+        </HintKey>
+        <HintKey>
+          <span className="text-[10.5px] leading-none">P</span>
+        </HintKey>
+      </span>
     ) : (
       <HintKey>
         <span className="px-[2px] text-[10.5px] leading-none">Esc</span>
       </HintKey>
     );
-  const spoken: Record<HintKeyName, string> = { enter: "Enter", shift: "Shift+Enter", esc: "Escape" };
+  const spoken: Record<HintKeyName, string> = {
+    enter: "Enter",
+    shift: "Shift+Enter",
+    esc: "Escape",
+    pin: "Control+P",
+  };
   return (
     <>
       <span className="sr-only">
@@ -442,14 +390,6 @@ export default function Search() {
   const [searching, setSearching] = useState(false);
   const [searchStatus, setSearchStatus] = useState<"ok" | "disconnected" | "offline">("ok");
   const [resurfaced, setResurfaced] = useState<SearchRow[]>([]);
-  // "Something different" — Last.fm discovery, additive below the history
-  // rows, gated on a Last.fm key + Spotify (fills in after the history rows).
-  const [discovery, setDiscovery] = useState<SearchRow[]>([]);
-  // A discovery fetch is in flight with nothing to show yet — the section
-  // header + skeleton rows render on this so the wait is visible (a silent
-  // multi-second fill read as broken — Thien's live feedback, 2026-07-16).
-  // One state covers both summon-fill and pull-refresh: same underlying wait.
-  const [discoveryPending, setDiscoveryPending] = useState(false);
   // The refresh number the current rows landed with (0 = summon/mount). >0
   // keys a remount + .row-swap-in ripple so a pull visibly re-presents the
   // set — next to the skeleton's visible wait, history's instant swap read
@@ -461,36 +401,17 @@ export default function Search() {
   // Bumped per flash so queueing the same row again replays its flash.
   const [flashSeq, setFlashSeq] = useState(0);
   const spotify = useSpotifyStatus();
-  // Live connection for the summon-time discovery fetch (the onSearchShown
-  // listener is registered once and must not close over a stale value).
-  const connectedRef = useRef(spotify.connected);
-  connectedRef.current = spotify.connected;
+  // Playlist context uris pinned to "Your playlists" (library.rs), re-read
+  // on every summon.
+  const [pins, setPins] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const searchGen = useRef(0);
-  // Bumped per empty-state refresh so a slow discovery fetch from a prior
+  // Bumped per empty-state refresh so a slow history read from a prior
   // summon can't land over a newer one.
   const resurfaceGen = useRef(0);
-  // Pull-to-refresh (Up at the top slot): a monotonic offset that rotates BOTH
-  // sections to a fresh set. Reset to 0 on each summon.
+  // Pull-to-refresh (Up at the top slot): a monotonic offset that rotates the
+  // history picks to a fresh set. Reset to 0 on each summon.
   const refreshCount = useRef(0);
-  // Discovery keys already surfaced this session — fed into the exclude so a
-  // refresh brings genuinely new suggestions, not the same neighbors. Cleared
-  // on summon.
-  const discoveryShown = useRef<Set<string>>(new Set());
-  // The gen that owns the in-flight discovery fetch (0 = idle) — the Up
-  // handler blocks new pulls while set. A TOKEN, not a boolean: a superseded
-  // run's finally must not clear a newer run's flag (quick-review catch —
-  // a stale clear let a third rapid pull slip the guard, get "busy" from the
-  // backend single-flight, and silently blank the section).
-  const refreshBusy = useRef(0);
-  // The in-flight discoveryPicks promise — new runs AWAIT it before fetching,
-  // so the backend's single-flight never bounces the newer (gen-winning)
-  // request while the older one's result gets gen-discarded anyway
-  // (quick-review catch: a summon during a pull's fetch starved discovery).
-  const discoveryFlight = useRef<Promise<unknown> | null>(null);
-  // Last.fm key presence, resolved once per summon (one local IPC) and read
-  // SYNCHRONOUSLY by pulls — see the single-commit note in refreshEmptyState.
-  const lastfmKeyRef = useRef(false);
   const noteTimer = useRef<number | null>(null);
   const flashTimers = useRef(new Map<string, number>());
   const busy = useRef(false);
@@ -503,6 +424,9 @@ export default function Search() {
   // for the first search-shown. The browser mock never fires that event (the
   // page is already the shown window), so the mock starts already-shown.
   const shownRef = useRef(!IN_TAURI);
+  // The same, as state: the Songs section's playlists load the library, and
+  // a window nobody summoned yet must not hit Spotify at launch.
+  const [everShown, setEverShown] = useState(!IN_TAURI);
 
   // ---- sections: Songs | Library | History ----
   const [section, setSection] = useState<SearchSection>(INITIAL_SECTION);
@@ -521,7 +445,10 @@ export default function Search() {
   const listRef = useRef<HTMLDivElement>(null);
   const [histRender, setHistRender] = useState(HISTORY_RENDER_STEP);
 
-  const lib = useLibrary(section === "library" && spotify.connected);
+  const hasQuery = query.trim().length > 0;
+  // "Your playlists" in the Songs empty state reads the same cached library.
+  const songsHome = section === "songs" && !hasQuery && everShown;
+  const lib = useLibrary((section === "library" || songsHome) && spotify.connected);
   const openedTracks = useOpenedTracks(opened, lib);
   const pub = usePublicPlaylists(libQuery, section === "library" && !opened && spotify.connected);
   const history = useHistoryList(section === "history");
@@ -533,7 +460,7 @@ export default function Search() {
   useEffect(() => {
     if (histFiltering && histLoaded > 0) history.loadAll();
   }, [histFiltering, histLoaded, history.loadAll]);
-  const nowCtx = useNowContext(section === "library" && spotify.connected, focusTick);
+  const nowCtx = useNowContext((section === "library" || songsHome) && spotify.connected, focusTick);
   const libItems: Item[] = useMemo(() => {
     if (section !== "library") return [];
     return opened
@@ -658,135 +585,14 @@ export default function Search() {
     songCache.clear();
   }, [spotify.connected]);
 
-  /** One discovery fetch for the empty state: its rows, or the status it
-   * failed with (null = the transport failed). Writes no React state, so
-   * refreshEmptyState can start it before the history rows commit. */
-  const fetchDiscovery = async (
-    gen: number,
-    refreshN: number,
-    seed: number,
-    pool: Agg[],
-    playedKeys: ReadonlySet<string>,
-    historyRows: SearchRow[],
-  ): Promise<{ kind: "rows"; rows: SearchRow[] } | { kind: "failed"; status: string | null }> => {
-    const seeds = pickSeeds(pool, seed);
-    // Exclude EVERY played track (not just the rested seed pool — a track heard
-    // in the last day is in `played` but NOT in `pool`) AND everything a prior
-    // refresh already surfaced this session, so a pull can't repeat a pick.
-    const exclude = [...playedKeys, ...discoveryShown.current];
-    // Serialize behind any in-flight fetch (its result is gen-discarded, but
-    // racing it would get THIS request bounced "busy" by the backend's
-    // single-flight); re-check gen — a newer run may have started meanwhile.
-    if (discoveryFlight.current) {
-      await discoveryFlight.current.catch(() => {});
-      if (gen !== resurfaceGen.current) return { kind: "failed", status: "busy" };
-      // The run we waited on was often fetching this very block (a quick
-      // hide + re-summon). It caches its result even though its gen lost,
-      // so take that instead of paying for a second walk.
-      const hit =
-        refreshN === 0
-          ? discoveryCache.get(seed)?.filter((r) => !playedKeys.has(discoveryKey(r.artist, r.title)))
-          : undefined;
-      if (hit?.length) return { kind: "rows", rows: hit };
-    }
-    refreshBusy.current = gen;
-    let res: Awaited<ReturnType<typeof commands.discoveryPicks>> | null = null;
-    // A transport hiccup reads as null, the same as a non-ok status.
-    const attempt = () => commands.discoveryPicks(seeds, exclude).catch(() => null);
-    // One quiet retry for a transient failure (a network blip, or the
-    // backend's single-flight still finishing a superseded run) before the
-    // section gives up. The retry is part of the same flight, so a newer run
-    // still waits behind it.
-    const flight = (async () => {
-      const first = await attempt();
-      if (first && first.status !== "offline" && first.status !== "busy") return first;
-      if (gen !== resurfaceGen.current) return first;
-      await new Promise((r) => window.setTimeout(r, DISCOVERY_RETRY_MS));
-      return gen === resurfaceGen.current ? attempt() : first;
-    })();
-    discoveryFlight.current = flight;
-    try {
-      res = await flight;
-    } finally {
-      // Owner-only clears throughout: a superseded run's finally must not
-      // free a newer run's token or flight (the same clobber class twice).
-      if (discoveryFlight.current === flight) discoveryFlight.current = null;
-      if (refreshBusy.current === gen) refreshBusy.current = 0;
-    }
-    if (!res || res.status !== "ok") return { kind: "failed", status: res ? res.status : null };
-    const seen = new Set(historyRows.map((r) => r.uri).filter((u): u is string => !!u));
-    const rows2: SearchRow[] = res.picks
-      .filter((p) => !seen.has(p.track.uri))
-      .slice(0, 3)
-      .map((p) => ({
-        key: p.track.uri,
-        title: p.track.title,
-        artist: p.track.artist,
-        artUrl: p.track.art_url,
-        track: p.track,
-        uri: p.track.uri,
-        reason: `Because you played ${p.seed_title}`,
-      }));
-    // Cache only a NON-EMPTY pristine set: `if (cached)` treats [] as a hit,
-    // and one pathological empty post-filter would otherwise pin the section
-    // dead for the whole block (quick-review catch). Cached even when this
-    // run was superseded, so the newer run waiting on it can reuse it.
-    if (refreshN === 0 && rows2.length) discoveryCache.set(seed, rows2);
-    return { kind: "rows", rows: rows2 };
-  };
-
-  // The empty state: history rows first (local, instant), then a gated,
-  // fire-and-forget discovery fetch that fills in below — never blocking the
-  // history rows. One block seed drives the whole refresh.
+  // The empty state's history rows (local; covers that answer inside the
+  // budget land with them). "Your playlists" renders from the library cache
+  // and the pins, so it needs no fetch here.
   const refreshEmptyState = useCallback(async (refreshN = 0) => {
     const now = Date.now();
     const gen = ++resurfaceGen.current;
-    // The key check (local IPC) runs alongside the history read.
-    const hasKey = refreshN === 0 ? commands.lastfmHasKey() : null;
-    hasKey?.catch(() => {});
-    const { rows: bare, art, pool, played } = await computeResurfaced(now, refreshN);
+    const { rows: bare, art } = await computeResurfaced(now, refreshN);
     if (gen !== resurfaceGen.current) return;
-
-    // Resolve EVERYTHING that decides the discovery section BEFORE touching
-    // state, so rows + tick + section land in ONE commit — an await between
-    // them unmounted the "Something different" header for a frame and the
-    // list height tore on every pull (design-eng pass, 2026-07-16). The key
-    // check is one local IPC per summon, cached in a ref for pulls.
-    if (hasKey) {
-      lastfmKeyRef.current = await hasKey;
-      if (gen !== resurfaceGen.current) return;
-    }
-    // Discovery is gated on a Last.fm key + a live Spotify session (URIs must
-    // resolve to be playable). Its absence is silent — ambient content, not a
-    // feature whose failure needs narrating.
-    const canDiscover = connectedRef.current && pool.length > 0 && lastfmKeyRef.current;
-    // The seed rotates per refresh, so each pull pulls a different seed's
-    // neighborhood. The pristine block (refreshN 0) is cached so a re-summon
-    // inside the block is free; a user-driven refresh always fetches fresh.
-    const seed = blockSeed(now) + refreshN;
-    const playedKeys = new Set(played.map((t) => discoveryKey(t.artist, t.title)));
-    let cached = refreshN === 0 && canDiscover ? discoveryCache.get(seed) : undefined;
-    if (cached) {
-      // Re-validate a same-block hit against what's been played SINCE it was
-      // cached — playing a suggestion then re-summoning must not re-suggest
-      // it (quick-review catch). An emptied hit falls through to a fresh
-      // fetch rather than pinning a dead section for the rest of the block.
-      cached = cached.filter((r) => !playedKeys.has(discoveryKey(r.artist, r.title)));
-      if (!cached.length) {
-        discoveryCache.delete(seed);
-        cached = undefined;
-      }
-    }
-    const remember = (list: SearchRow[]) =>
-      list.forEach((r) => discoveryShown.current.add(discoveryKey(r.artist, r.title)));
-
-    // The discovery fetch starts NOW, while the history covers are still
-    // being looked up: it used to wait for them, so every cover a Spotify
-    // search had to find also delayed "Something different". It only
-    // returns its answer; every state write happens after the history rows'
-    // commit below, so the one-commit rule holds whichever lands first.
-    const run = !cached && canDiscover ? fetchDiscovery(gen, refreshN, seed, pool, playedKeys, bare) : null;
-
     // Covers that answer inside the budget land with their rows; a slow one
     // fills its thumb in place when it arrives.
     const arts = await withinBudget(art, HISTORY_ART_BUDGET_MS, null);
@@ -801,41 +607,58 @@ export default function Search() {
         })
         .catch(() => {});
     });
-
-    // The one commit: history rows, the swap tick (= the refresh number, so
-    // summon/mount resets it and renders plain), and the discovery section's
-    // fate — cached rows, skeletons (pending), or silently absent.
+    // One commit: the rows and the swap tick (= the refresh number, so
+    // summon/mount resets it and renders plain).
     setResurfaced(rows);
     setSwapTick(refreshN);
-    if (cached) {
-      remember(cached);
-      setDiscovery(cached);
-      setDiscoveryPending(false);
-      return;
-    }
-    setDiscovery([]);
-    setDiscoveryPending(canDiscover);
-    if (!run) return;
-
-    const out = await run;
-    // A stale gen never touches the section — the newer run owns it now.
-    if (gen !== resurfaceGen.current) return;
-    setDiscoveryPending(false);
-    if (out.kind === "rows") {
-      remember(out.rows);
-      setDiscovery(out.rows);
-      return;
-    }
-    const msg = discoveryFailureNote(out.status);
-    if (msg) showNote(msg, 4000);
   }, []);
 
+  // The stored pins have been read: until then `pins` is a placeholder,
+  // and saving a toggle of it would wipe every stored pin.
+  const pinsLoaded = useRef(false);
+  const loadPins = useCallback(() => {
+    void commands
+      .pinnedPlaylists()
+      .then((stored) => {
+        pinsLoaded.current = true;
+        setPins(stored);
+      })
+      .catch(() => {});
+  }, []);
+  /** Pin or unpin a playlist. Optimistic, then the stored list wins. */
+  const flipPin = (t: OpenTarget) => {
+    const flip = (current: string[]) => {
+      const was = current.some((u) => pinKey(u) === pinKey(t.uri));
+      const next = togglePin(current, t.uri);
+      setPins(next);
+      showNote(was ? `Unpinned · ${t.name}` : `Pinned to Songs · ${t.name}`);
+      void commands
+        .setPinnedPlaylists(next)
+        .then(setPins)
+        .catch(() => {
+          showNote("Couldn't save that pin");
+          loadPins();
+        });
+    };
+    if (pinsLoaded.current) {
+      flip(pins);
+      return;
+    }
+    void commands
+      .pinnedPlaylists()
+      .then((stored) => {
+        pinsLoaded.current = true;
+        flip(stored);
+      })
+      .catch(() => showNote("Couldn't save that pin"));
+  };
 
   // Summon signal: refocus, select-all the stale query, fresh empty state.
   useEffect(
     () =>
       onSearchShown((next) => {
         shownRef.current = true;
+        setEverShown(true);
         // Every summon starts at the top of its section, outside any
         // opened playlist.
         setOpened(null);
@@ -847,10 +670,10 @@ export default function Search() {
         // Every summon starts from the curated set; a pull-refresh advances
         // from there.
         refreshCount.current = 0;
-        discoveryShown.current.clear();
         void refreshEmptyState(0);
+        loadPins();
       }),
-    [refreshEmptyState, goSection],
+    [refreshEmptyState, goSection, loadPins],
   );
   // Prefs' Erase history: drop the cached log and what was shown, so the
   // section can't keep resurfacing erased listens.
@@ -864,19 +687,18 @@ export default function Search() {
       }),
     [refreshEmptyState],
   );
-  // After the first show, a Spotify connect flip refills discovery without
-  // waiting for the next summon. Skip while still hidden so a launch-time
-  // status seed does not scan history or hit Last.fm for a window nobody
-  // summoned. After the first show this is the same flip-refresh as before.
+  // After the first show, a Spotify connect flip refills the empty state
+  // without waiting for the next summon. Skip while still hidden so a
+  // launch-time status seed does not scan history for a window nobody
+  // summoned.
   useEffect(() => {
     inputRef.current?.focus();
     if (!shownRef.current) return;
     refreshCount.current = 0;
-    discoveryShown.current.clear();
     void refreshEmptyState(0);
-  }, [refreshEmptyState, spotify.connected]);
+    loadPins();
+  }, [refreshEmptyState, loadPins, spotify.connected]);
 
-  const hasQuery = query.trim().length > 0;
   // Row-source flips (typing the first char, clearing) restart selection at
   // the top — without this the RAW selected can sit past the new list and
   // ArrowUp reads as dead until it walks back into range. The swap tick
@@ -888,19 +710,37 @@ export default function Search() {
     setSwapTick(0);
   }, [hasQuery]);
 
-  // Discovery appends BELOW history, so a late-arriving discovery fill never
-  // shifts the selected index (the clamp handles list growth).
-  const rows: SearchRow[] = hasQuery
-    ? (results ?? []).map(trackRow)
-    : [...resurfaced, ...discovery];
-  // The list the keys walk: Songs' rows, or the section's items (an opened
-  // playlist's Play button is slot 0, its songs follow).
+  const rows: SearchRow[] = hasQuery ? (results ?? []).map(trackRow) : resurfaced;
+  // "Your playlists" follows the history rows in the same keyboard list.
+  const picks: Item[] = useMemo(
+    () => (songsHome && spotify.connected ? playlistPickItems(lib, pins, nowCtx, PLAYLIST_PICKS) : []),
+    [songsHome, spotify.connected, lib, pins, nowCtx],
+  );
+  const pinSet = useMemo(() => new Set(pins.map(pinKey)), [pins]);
+  // The list the keys walk: Songs' rows then its playlists, or the
+  // section's items (an opened playlist's Play button is slot 0, its songs
+  // follow).
   const listLen =
-    section === "songs" ? rows.length : drilling ? shownItems.length + 1 : shownItems.length;
+    section === "songs"
+      ? rows.length + picks.length
+      : drilling
+        ? shownItems.length + 1
+        : shownItems.length;
   const sel = Math.min(selected, Math.max(listLen - 1, 0));
   const itemAt = (i: number): Item | "play" | undefined =>
-    drilling ? (i === 0 ? "play" : shownItems[i - 1]) : shownItems[i];
-  const selItem = section === "songs" ? undefined : itemAt(sel);
+    section === "songs"
+      ? picks[i - rows.length]
+      : drilling
+        ? i === 0
+          ? "play"
+          : shownItems[i - 1]
+        : shownItems[i];
+  const selItem = itemAt(sel);
+  /** The playlist Ctrl+P would pin at the selection, if any. */
+  const pinTarget =
+    selItem && selItem !== "play" && selItem.open && !drilling && lib.status === "ok" && pinnable(lib, selItem.open)
+      ? selItem.open
+      : null;
   // Keep the keyboard selection on screen in the long lists.
   useEffect(() => {
     if (section === "songs") return;
@@ -996,7 +836,7 @@ export default function Search() {
       // Step from the CLAMPED position — the raw state can sit past a
       // shrunken list, where stepping it would strand the highlight.
       e.preventDefault();
-      setSelected(Math.min(sel + 1, Math.max(rows.length - 1, 0)));
+      setSelected(Math.min(sel + 1, Math.max(listLen - 1, 0)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       // Pull-to-refresh: Up while ALREADY at the top slot rolls a fresh set
@@ -1005,12 +845,16 @@ export default function Search() {
       // toast: the skeleton wait + the row-swap ripple ARE the refresh
       // narration — the "Fresh picks" caption was double-speak (Thien,
       // 2026-07-17).
-      if (!hasQuery && sel === 0 && !gated && rows.length > 0 && !refreshBusy.current) {
+      if (!hasQuery && sel === 0 && !gated && rows.length > 0) {
         refreshCount.current += 1;
         void refreshEmptyState(refreshCount.current);
         return;
       }
       setSelected(Math.max(sel - 1, 0));
+    } else if (e.key === "Enter" && sel >= rows.length && picks[sel - rows.length] && !gated) {
+      e.preventDefault();
+      if (e.repeat) return;
+      activate(sel, e.shiftKey);
     } else if (e.key === "Enter" && rows[sel] && !gated) {
       e.preventDefault();
       // A HELD Enter/Shift+Enter key-repeats, and the busy gate frees in a
@@ -1066,7 +910,12 @@ export default function Search() {
     void playContext(t.uri);
   };
   const openTarget = (t: OpenTarget) => {
-    libReturn.current = sel;
+    // Opened from "Your playlists" in Songs: it opens inside Library, and
+    // Esc lands on the top of the Library list.
+    if (section !== "library") {
+      goSection("library");
+      libReturn.current = 0;
+    } else libReturn.current = sel;
     setOpened(t);
     setDrillQuery("");
     setSelected(1);
@@ -1126,6 +975,13 @@ export default function Search() {
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    // Ctrl+P pins the selected playlist to Songs. Always swallowed: in the
+    // webview it would otherwise open the print dialog.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "p") {
+      e.preventDefault();
+      if (!e.repeat && pinTarget) flipPin(pinTarget);
+      return;
+    }
     // Tab walks the section strip (Shift+Tab backwards), like Raycast. The
     // input is the pane's only focus stop, so nothing else wants Tab.
     if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) {
@@ -1172,6 +1028,13 @@ export default function Search() {
           : "Find a playlist";
 
   // ---- Library / History rendering ----
+
+  /** Hints on a selected playlist: open, play, and pin when it can be. */
+  const pinVerbs: [string, HintKeyName][] = [
+    ["open", "enter"],
+    ["play", "shift"],
+    ...(pinTarget ? [[pinSet.has(pinKey(pinTarget.uri)) ? "unpin" : "pin", "pin"] as [string, HintKeyName]] : []),
+  ];
 
   const hoverSelect = (i: number) => (e: React.MouseEvent) => {
     const prev = lastMouse.current;
@@ -1225,8 +1088,35 @@ export default function Search() {
               {it.right}
             </span>
           )}
+          {pinSlot(it, slot)}
         </div>
       </Fragment>
+    );
+  };
+  /** The pin toggle on a pinnable playlist row: always shown (filled) once
+   * pinned, and on the selected row to offer it. A fixed slot, so a row's
+   * label doesn't shift when the selection reaches it. */
+  const pinSlot = (it: Item, slot: number) => {
+    const t = it.open;
+    if (!t || drilling || lib.status !== "ok" || !pinnable(lib, t)) return null;
+    const pinned = pinSet.has(pinKey(t.uri));
+    const label = pinned ? `Unpin ${t.name} from Songs` : `Pin ${t.name} to Songs`;
+    return (
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={label}
+        title={`${label} (Ctrl+P)`}
+        onClick={(e) => {
+          e.stopPropagation();
+          flipPin(t);
+        }}
+        className={`-mr-1.5 grid h-6 w-6 shrink-0 place-items-center rounded-md [transition:color_140ms_var(--ease-out-tk),background-color_140ms_var(--ease-out-tk)] hover:bg-fg/10 hover:text-fg ${
+          pinned ? "text-fg/80" : slot === sel ? "text-muted" : "invisible"
+        }`}
+      >
+        <PinIcon filled={pinned} />
+      </button>
     );
   };
   const skeletons = (n: number) =>
@@ -1449,19 +1339,22 @@ export default function Search() {
                 drilling
                   ? [["play", "enter"], ["queue", "shift"], ["back", "esc"]]
                   : selItem && selItem !== "play" && selItem.open
-                    ? [["open", "enter"], ["play", "shift"]]
+                    ? pinVerbs
                     : [["play", "enter"], ["queue", "shift"]]
               }
             />
           )}
-          {section === "songs" && !gated && (
+          {section === "songs" && !gated && selItem && selItem !== "play" && (
+            <SectionHints verbs={pinVerbs} />
+          )}
+          {section === "songs" && !gated && !selItem && (
             <>
               {/* AT mirror: the visual chips are glyph soup to a reader
                   ("return symbol upwards arrow…") — hide them and say it in
                   words, the skeletons' aria-hidden pattern. */}
               <span className="sr-only">
                 Enter plays. Shift+Enter queues.
-                {!hasQuery && rows.length > 0 ? " Up arrow refreshes suggestions." : ""}
+                {!hasQuery && rows.length > 0 ? " Up arrow brings other songs from your history." : ""}
               </span>
               <span aria-hidden className="flex shrink-0 items-center gap-2 text-[11px] text-muted/85">
               {/* "↑ more" only when there ARE rows to re-roll — the Up guard
@@ -1537,8 +1430,8 @@ export default function Search() {
 
         {/* AT mirror of the states the visuals paint for sighted users (the
             skeletons are aria-hidden): search-in-flight — a status the old
-            "Searching…" text used to provide — the discovery wait, and the
-            landed suggestion count (quick-review a11y catches, 2026-07-16). */}
+            "Searching…" text used to provide (quick-review a11y catch,
+            2026-07-16). */}
         <span role="status" className="sr-only">
           {section === "library"
             ? lib.status === "loading"
@@ -1549,11 +1442,7 @@ export default function Search() {
             : section === "history"
               ? ""
               : hasQuery && searching && rows.length === 0
-            ? "Searching Spotify"
-            : !hasQuery && discoveryPending
-              ? "Finding suggestions"
-              : !hasQuery && discovery.length > 0
-                ? `${discovery.length} suggestion${discovery.length === 1 ? "" : "s"} added`
+                ? "Searching Spotify"
                 : ""}
         </span>
 
@@ -1580,13 +1469,13 @@ export default function Search() {
             <p className="m-0 px-3.5 py-2.5 text-[13px] text-muted">Spotify unreachable</p>
           ) : (
             <>
-              {!hasQuery && rows.length === 0 && (
+              {!hasQuery && rows.length === 0 && picks.length === 0 && (
                 <p className="m-0 px-3.5 py-2.5 text-[13px] text-muted">
                   Type to search Spotify — tracks you play will gather here.
                 </p>
               )}
-              {/* First results still in flight — the same ghost rows as the
-                  discovery wait (the glyph in the search row tints too), at
+              {/* First results still in flight — ghost rows (the glyph in the
+                  search row tints too), at
                   the count results actually land with (3 ghosts → 8 rows was
                   a vertical jump), and reason-less like real result rows. */}
               {hasQuery &&
@@ -1601,18 +1490,13 @@ export default function Search() {
               <div
                 id="search-list"
                 role="listbox"
-                aria-label={hasQuery ? "Search results" : "Recommendations"}
+                aria-label={hasQuery ? "Search results" : "From your history and your playlists"}
               >
                 {rows.map((row, i) => {
                   // Section headers ride INSIDE the flat list so keyboard nav
                   // spans both sections with one index; presentation role so a
                   // reader skips them as options.
-                  const header =
-                    !hasQuery && i === 0 && resurfaced.length > 0
-                      ? "From your history"
-                      : !hasQuery && discovery.length > 0 && i === resurfaced.length
-                        ? "Something different"
-                        : null;
+                  const header = !hasQuery && i === 0 && resurfaced.length > 0 ? "From your history" : null;
                   return (
                     // The tick prefix remounts the SET on a pull so the ripple
                     // is uniform (partially-animating rows read as a bug, and
@@ -1645,18 +1529,7 @@ export default function Search() {
                     className={`relative flex h-[52px] cursor-pointer select-none items-center gap-3 rounded-md px-3.5 ${
                       i === sel ? "bg-fg/10" : ""
                     } ${!hasQuery && swapTick > 0 ? "row-swap-in" : ""}`}
-                    style={
-                      // Stagger is LOCAL to each section's landing moment:
-                      // history staggers from the pull commit; discovery rows
-                      // mount seconds later and stagger from their own arrival
-                      // — a flat-index delay left them invisible for 100ms+
-                      // AFTER the skeleton wait (design-eng pass, 2026-07-16).
-                      !hasQuery && swapTick > 0
-                        ? {
-                            animationDelay: `${(i < resurfaced.length ? i : i - resurfaced.length) * 20}ms`,
-                          }
-                        : undefined
-                    }
+                    style={!hasQuery && swapTick > 0 ? { animationDelay: `${i * 20}ms` } : undefined}
                   >
                     {flashKeys.has(row.key) && <RowFlash key={flashSeq} />}
                     <RowThumb url={row.artUrl} size={32} />
@@ -1680,30 +1553,9 @@ export default function Search() {
                     </Fragment>
                   );
                 })}
-                {/* Discovery in flight, nothing to show yet (summon-fill OR
-                    pull-refresh — same wait): a ghost header and three ghost
-                    rows hold the exact space the picks will land in, so a
-                    multi-second Last.fm→Spotify walk never reads as broken
-                    and the swap is in-place. The header is a ghost too: the
-                    real "Something different" over empty bars read as a
-                    section that had loaded with nothing in it (Thien,
-                    2026-11-06). Same box as the real header, so the swap doesn't shift. */}
-                {!hasQuery && discoveryPending && discovery.length === 0 && (
-                  <>
-                    <p
-                      aria-hidden
-                      data-ghost-header
-                      className="m-0 px-3.5 pb-1.5 pt-2 text-[11px] uppercase tracking-widest text-muted"
-                    >
-                      {/* Zero-width text keeps the real header's line box. */}
-                      {"\u200b"}
-                      <span className="skeleton-pulse inline-block h-[7px] w-[124px] rounded-full bg-fg/5 align-middle" />
-                    </p>
-                    {[0, 1, 2].map((i) => (
-                      <SkeletonRow key={i} index={i} reason />
-                    ))}
-                  </>
-                )}
+                {/* "Your playlists": pinned, then recently played. Rendered
+                    like Library's rows (Enter opens, Shift+Enter plays). */}
+                {picks.map((it, j) => renderItem(it, rows.length + j))}
               </div>
             </>
           )}
