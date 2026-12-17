@@ -8,6 +8,8 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+## [1.0.20] - 2026-12-16
+
 ### Added
 
 - Search's Songs section shows "Your playlists" under your history picks: playlists you pin come first, then the ones you played most recently. Pin or unpin a playlist from Library with the pin button or Ctrl+P. Enter opens a playlist and Shift+Enter plays it, as in Library.
