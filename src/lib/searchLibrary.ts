@@ -265,3 +265,48 @@ export function sortRecent(
     return a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
   });
 }
+
+/** One identity per playlist for pins and picks. Liked Songs is
+ * `spotify:user:<id>:collection`, and the id part can differ in case or
+ * spelling between the account read and the play log, so every collection
+ * is one key. */
+export function pinKey(uri: string): string {
+  return uri.endsWith(":collection") ? ":collection" : uri;
+}
+
+/** A playlist row in the Songs section's "Your playlists". */
+export interface PlaylistPick {
+  uri: string;
+  pinned: boolean;
+}
+
+/** "Your playlists" for the Songs section, which replaced Last.fm's
+ * "Something different" in Dec 2026 when Last.fm's read API went Pro-only.
+ * Pinned first, newest pin first (`pins` is stored in pin order), then the
+ * most recently played (`recent`: the live context, then the play log), up to
+ * `max`, each playlist once. `known` drops what isn't in the library: a pin
+ * for a playlist since unfollowed, an album or artist context in the log. */
+export function playlistPicks(
+  pins: readonly string[],
+  recent: readonly string[],
+  known: (uri: string) => boolean,
+  max: number,
+): PlaylistPick[] {
+  const out: PlaylistPick[] = [];
+  const seen = new Set<string>();
+  const add = (uri: string, pinned: boolean) => {
+    const k = pinKey(uri);
+    if (out.length >= max || seen.has(k) || !known(uri)) return;
+    seen.add(k);
+    out.push({ uri, pinned });
+  };
+  [...pins].reverse().forEach((u) => add(u, true));
+  recent.forEach((u) => add(u, false));
+  return out;
+}
+
+/** `pins` with `uri` added (at the end, the newest) or removed. */
+export function togglePin(pins: readonly string[], uri: string): string[] {
+  const k = pinKey(uri);
+  return pins.some((u) => pinKey(u) === k) ? pins.filter((u) => pinKey(u) !== k) : [...pins, uri];
+}

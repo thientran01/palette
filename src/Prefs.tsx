@@ -418,8 +418,6 @@ export default function Prefs() {
   const [spotifyName, setSpotifyName] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [lastfmKey, setLastfmKey] = useState("");
-  const [testLabel, setTestLabel] = useState("Test key");
   const [geniusToken, setGeniusToken] = useState("");
   const [geniusLabel, setGeniusLabel] = useState("Test token");
 
@@ -456,7 +454,6 @@ export default function Prefs() {
       setEchoraAvailable(s.echora_available);
       setEchora(s.karaoke_echora);
       setSpotifyConnected(s.spotify_connected);
-      setLastfmKey(s.lastfm_api_key);
       setGeniusToken(s.genius_token);
       setHotkeys(s.hotkeys);
     });
@@ -586,29 +583,10 @@ export default function Prefs() {
   }, [capturing]);
 
   // ---- action handlers ----
-  // Persist the Last.fm key debounced, but flush the pending value on blur, on
-  // Test, and before close so a paste-then-close within the debounce window
-  // isn't lost (the window destroys on close — no time for a late timer).
-  const lastfmDebounce = useRef<number | undefined>(undefined);
-  const lastfmPending = useRef<string | null>(null);
-  const flushLastfm = useCallback(() => {
-    if (lastfmPending.current === null) return;
-    window.clearTimeout(lastfmDebounce.current);
-    commands.setSetting("lastfm_api_key", lastfmPending.current);
-    lastfmPending.current = null;
-  }, []);
-  const onLastfmInput = (v: string) => {
-    setLastfmKey(v);
-    setTestLabel("Test key");
-    lastfmPending.current = v;
-    window.clearTimeout(lastfmDebounce.current);
-    lastfmDebounce.current = window.setTimeout(() => {
-      commands.setSetting("lastfm_api_key", v);
-      lastfmPending.current = null;
-    }, 400);
-  };
-  // The Genius token persists the same way (debounced, flushed on blur, Test
-  // and close).
+  // Persist the Genius token debounced, but flush the pending value on blur,
+  // on Test, and before close so a paste-then-close within the debounce
+  // window isn't lost (the window destroys on close — no time for a late
+  // timer).
   const geniusDebounce = useRef<number | undefined>(undefined);
   const geniusPending = useRef<string | null>(null);
   const flushGenius = useCallback(() => {
@@ -643,7 +621,6 @@ export default function Prefs() {
     }
   };
   const closePrefs = async () => {
-    flushLastfm();
     flushGenius();
     // The × can land mid-capture, and close DESTROYS this webview — the
     // capture effect's cleanup invoke would race the teardown and could
@@ -655,22 +632,6 @@ export default function Prefs() {
     if (captureRef.current) await commands.setHotkeysCapture(false).catch(() => {});
     commands.closePrefs();
   };
-  const testKey = async () => {
-    flushLastfm();
-    setTestLabel("Checking…");
-    const r = await commands.testLastfmKey(lastfmKey);
-    if (r === "ok") {
-      setTestLabel("Valid ✓");
-      toast("Last.fm key looks good");
-    } else if (r === "invalid") {
-      setTestLabel("Invalid key");
-      toast("That key was rejected");
-    } else {
-      setTestLabel("Test key");
-      toast("Couldn't reach Last.fm");
-    }
-  };
-
   const toggleSpotify = () => {
     if (spotifyConnected) {
       commands.spotifyDisconnect();
@@ -747,7 +708,7 @@ export default function Prefs() {
         <>
           <SectionHeader
             title="Connectors"
-            desc="Link the services that power lyrics, more-like-this, and playback control."
+            desc="Link the services that power lyrics and playback control."
           />
           {/* Spotify */}
           <div className="mb-4 rounded-xl border border-border/[0.08] bg-fg/[0.015] p-4">
@@ -795,37 +756,6 @@ export default function Prefs() {
               Development mode — connecting is limited to accounts allow-listed in the{" "}
               <ExtLink onClick={() => commands.openLink("https://developer.spotify.com/dashboard")}>Spotify dashboard</ExtLink>. Queue
               control and playback need this connection.
-            </p>
-          </div>
-          {/* Last.fm */}
-          <div className="mb-4 rounded-xl border border-border/[0.08] bg-fg/[0.015] p-4">
-            <div className="mb-3 flex items-center gap-3">
-              <span className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-lg bg-surface-2 text-[15px] font-semibold text-muted">
-                fm
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="text-[14px] font-medium text-fg">Last.fm</p>
-                <p className="mt-px text-[12px] text-muted">Unlocks more-like-this recommendations.</p>
-              </div>
-            </div>
-            {/* h-8 = Ghost's height, items-center as belt-and-suspenders —
-                the old 34px input beside the 32px button showed 2px steps at
-                both edges (the alignment sweep, 2026-07-16). */}
-            <div className="flex items-center gap-2">
-              <input
-                value={lastfmKey}
-                onChange={(e) => onLastfmInput(e.target.value)}
-                onBlur={flushLastfm}
-                placeholder="API key"
-                spellCheck={false}
-                autoComplete="off"
-                className="h-8 min-w-0 flex-1 select-text rounded-lg border border-border/12 bg-black/25 px-3 text-[12.5px] text-fg outline-none [transition:border-color_var(--transition-duration-2)_var(--ease-out-tk)] focus:border-border/30"
-              />
-              <Ghost onClick={testKey}>{testLabel}</Ghost>
-            </div>
-            <p className="mt-3 border-t border-border/[0.06] pt-3 text-[11.5px] leading-relaxed text-muted">
-              Create a free Last.fm API account, then paste its API key here.{" "}
-              <ExtLink onClick={() => commands.openLink("https://www.last.fm/api/account/create")}>Get a key</ExtLink>
             </p>
           </div>
           {/* Genius */}
@@ -1113,8 +1043,6 @@ export default function Prefs() {
       spotifyConnected,
       spotifyName,
       authError,
-      lastfmKey,
-      testLabel,
       geniusToken,
       geniusLabel,
       hotkeys,

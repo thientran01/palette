@@ -8,9 +8,17 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 ## [Unreleased]
 
+### Added
+
+- Search's Songs section shows "Your playlists" under your history picks: playlists you pin come first, then the ones you played most recently. Pin or unpin a playlist from Library with the pin button or Ctrl+P. Enter opens a playlist and Shift+Enter plays it, as in Library.
+
 ### Changed
 
 - With Echora word timing on, playing a song all the way through again can now improve its timing. A song whose timing has rough spots (a line Echora couldn't time, or one Palette had to move into place) is learned again on its next full listens, up to three, and Palette keeps whichever listen came out cleaner, so the timing you have is never replaced by a worse one. Songs Echora learned before this update are also learned again once with the new fixes, and keep their current timing until then.
+
+### Removed
+
+- Last.fm suggestions: the "Something different" songs in Search, the "more like this" button in the queue, and the Last.fm key in Preferences. Since December 1 Last.fm only answers these requests for keys whose owner pays for Last.fm Pro, so they failed every time and only showed up while older suggestions were still saved.
 
 ### Fixed
 
