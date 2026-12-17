@@ -12,9 +12,19 @@ Installed apps self-update at launch, so most users are always on the latest rel
 
 - Search's Songs section shows "Your playlists" under your history picks: playlists you pin come first, then the ones you played most recently. Pin or unpin a playlist from Library with the pin button or Ctrl+P. Enter opens a playlist and Shift+Enter plays it, as in Library.
 
+### Changed
+
+- With Echora word timing on, playing a song all the way through again can now improve its timing. A song whose timing has rough spots (a line Echora couldn't time, or one Palette had to move into place) is learned again on its next full listens, up to three, and Palette keeps whichever listen came out cleaner, so the timing you have is never replaced by a worse one. Songs Echora learned before this update are also learned again once with the new fixes, and keep their current timing until then.
+
 ### Removed
 
 - Last.fm suggestions: the "Something different" songs in Search, the "more like this" button in the queue, and the Last.fm key in Preferences. Since December 1 Last.fm only answers these requests for keys whose owner pays for Last.fm Pro, so they failed every time and only showed up while older suggestions were still saved.
+
+### Fixed
+
+- With Echora word timing on, the current line now changes when the singer actually starts it, as Echora heard it, instead of at the lyric file's time. Before, a line that came in late had its row light up early and sit waiting, so the words felt behind. Echora's "oh-oh" lines and bracketed "(oh-oh)" endings also keep Echora's own timing now, rather than an even sweep that was only there to cover for the old model.
+- With Echora word timing on, a line Echora placed a few seconds away from its lyric time no longer loses its word timing and shows as a plain line. It keeps Echora's rhythm, moved to start on its own line's time and finish before the next line.
+- With Echora word timing on, a line that's all in brackets ("(Ba-da-ba-ba-ba)") no longer lags a line or two behind the song. Echora times these as backing vocals that overlap the lines around them, which a one-line-at-a-time view showed as late. They now keep Echora's rhythm but start on their own line's time and finish before the next line, including in songs Echora has already learned.
 
 ## [1.0.19] - 2026-12-13
 

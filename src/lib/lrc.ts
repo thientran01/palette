@@ -21,6 +21,10 @@ export interface LyricWord {
   /** Echora only (echora.rs): sung on its backing stream, over the
    * lead, with its own timing. */
   backing?: boolean;
+  /** Timed by Echora (echora.rs). Its line starts are measured, not the
+   * LRC's, and it times held vowels itself, so MMS-era display patches
+   * leave its words alone. */
+  echora?: boolean;
 }
 
 export interface LyricLine {
@@ -179,21 +183,35 @@ export const VOCAL_LEAD_MS: Record<NowPlaying["player"], number> = {
  * often hears a line begin before its LRC stamp, so a long line used to stay
  * current while the next one was already filling (Thien, 2026-11-07). A row
  * becomes current at whichever comes first, its stamp or its first painted
- * word. Never later than the stamp (a late acoustic entrance keeps the
- * source time), and never at or before the previous row's start: words that
- * would leapfrog a line are implausible, so that line keeps its stamp. */
+ * word, and never at or before the previous row's start: words that would
+ * leapfrog a line are implausible, so that line keeps its stamp. MMS rows are
+ * never later than the stamp (its windows are cut at the stamps, so a late
+ * entrance is the aligner's doubt). Echora rows can be: Echora times the
+ * singing without the stamps, so its row waits for a line sung late, up to
+ * the next row's stamp. */
 export function wordTimedStarts(lines: LyricLine[], wordLeadMs: number): { t: number }[] {
   const out: { t: number }[] = [];
   let prev = Number.NEGATIVE_INFINITY;
-  for (const line of lines) {
+  lines.forEach((line, i) => {
     let t = line.t;
     if (line.end === undefined && line.words?.length) {
       const onset = line.words.reduce((m, w) => Math.min(m, w.t), Infinity) - wordLeadMs;
-      if (onset < t && onset > prev) t = onset;
+      // Echora times the singing, not the LRC: its row also waits for a
+      // line that starts after its stamp, so the row doesn't move on while
+      // the previous line is still being sung (Thien, 2026-12-14: "it
+      // doesn't feel like the echora model is the problem but palette").
+      // Not past the next row's stamp, though: that row would then start
+      // with it and this one would never be current.
+      const echora = line.words.every(w => w.echora);
+      const next = i + 1 < lines.length ? lines[i + 1].t : Number.POSITIVE_INFINITY;
+      if (onset > prev && (onset < t || (echora && onset < next))) t = onset;
     }
+    // A late Echora row can push past the next row's stamp; keep starts in
+    // order (a no-op for MMS, whose rows only ever move earlier).
+    t = Math.max(t, prev);
     out.push({ t });
     prev = t;
-  }
+  });
   return out;
 }
 
@@ -235,7 +253,8 @@ export function msUntilNextLine(
  * not estimates of each sung syllable. Fail closed if source text differs. */
 function backingWords(line: LyricLine, words: LyricWord[]): LyricWord[] {
   const phrase = line.backingPhrase;
-  if (!phrase || words.map(w => w.text).join("") !== line.text) return words;
+  // Echora times the backing phrase itself (the patch is for MMS).
+  if (!phrase || words.some(w => w.echora) || words.map(w => w.text).join("") !== line.text) return words;
   const size = line.text.length - phrase.textStart;
   const time = (offset: number) => phrase.t + (phrase.end - phrase.t) * (offset - phrase.textStart) / size;
   let offset = 0;
@@ -301,11 +320,14 @@ export function attachWords(input: LyricLine[], words: LyricWord[]): LyricLine[]
   // line_t fall back to the time window (and can misfile a word that sits
   // before its stamp — the reason line_t exists).
   const attached = lines.map((line, i) => {
-    if (line.end !== undefined || line.words?.[0]?.timing === "phrase") return line;
+    if (line.end !== undefined) return line;
     const nextT = i + 1 < lines.length ? lines[i + 1].t : Number.POSITIVE_INFINITY;
     const mine = source.filter((w) =>
       w.line_t !== undefined ? w.line_t === line.t : w.t >= line.t && w.t < nextT,
     );
+    // An "Oh-oh" line keeps its even sweep unless Echora timed it: MMS
+    // couldn't time held vowels, Echora can.
+    if (line.words?.[0]?.timing === "phrase" && !(mine.length && mine.every(w => w.echora))) return line;
     const fallback = alignmentFallback(mine);
     const fixed = mine.find(w => w.fixed)?.fixed;
     return fallback ? { ...line, words: undefined, alignmentFallback: fallback, fixed }
