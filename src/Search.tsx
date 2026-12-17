@@ -613,25 +613,44 @@ export default function Search() {
     setSwapTick(refreshN);
   }, []);
 
+  // The stored pins have been read: until then `pins` is a placeholder,
+  // and saving a toggle of it would wipe every stored pin.
+  const pinsLoaded = useRef(false);
   const loadPins = useCallback(() => {
     void commands
       .pinnedPlaylists()
-      .then(setPins)
+      .then((stored) => {
+        pinsLoaded.current = true;
+        setPins(stored);
+      })
       .catch(() => {});
   }, []);
   /** Pin or unpin a playlist. Optimistic, then the stored list wins. */
   const flipPin = (t: OpenTarget) => {
-    const was = pins.some((u) => pinKey(u) === pinKey(t.uri));
-    const next = togglePin(pins, t.uri);
-    setPins(next);
-    showNote(was ? `Unpinned · ${t.name}` : `Pinned to Songs · ${t.name}`);
+    const flip = (current: string[]) => {
+      const was = current.some((u) => pinKey(u) === pinKey(t.uri));
+      const next = togglePin(current, t.uri);
+      setPins(next);
+      showNote(was ? `Unpinned · ${t.name}` : `Pinned to Songs · ${t.name}`);
+      void commands
+        .setPinnedPlaylists(next)
+        .then(setPins)
+        .catch(() => {
+          showNote("Couldn't save that pin");
+          loadPins();
+        });
+    };
+    if (pinsLoaded.current) {
+      flip(pins);
+      return;
+    }
     void commands
-      .setPinnedPlaylists(next)
-      .then(setPins)
-      .catch(() => {
-        showNote("Couldn't save that pin");
-        loadPins();
-      });
+      .pinnedPlaylists()
+      .then((stored) => {
+        pinsLoaded.current = true;
+        flip(stored);
+      })
+      .catch(() => showNote("Couldn't save that pin"));
   };
 
   // Summon signal: refocus, select-all the stale query, fresh empty state.

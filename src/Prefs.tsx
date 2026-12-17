@@ -708,7 +708,7 @@ export default function Prefs() {
         <>
           <SectionHeader
             title="Connectors"
-            desc="Link the services that power lyrics, more-like-this, and playback control."
+            desc="Link the services that power lyrics and playback control."
           />
           {/* Spotify */}
           <div className="mb-4 rounded-xl border border-border/[0.08] bg-fg/[0.015] p-4">
