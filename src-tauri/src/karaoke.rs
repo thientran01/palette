@@ -2393,6 +2393,7 @@ fn commit_echora(
                 "Echora couldn’t align this listen. Existing timing is preserved.",
             );
             log::warn!("karaoke: echora alignment failed for {} ({e})", rec.title);
+            spend_echora_listen(&rec, synced, karaoke_dir);
             return;
         }
     };
@@ -2410,6 +2411,7 @@ fn commit_echora(
             "failed",
             "Echora matched too few lines. Existing timing is preserved.",
         );
+        spend_echora_listen(&rec, synced, karaoke_dir);
         return;
     }
     if collapsed(&words) {
@@ -2422,6 +2424,7 @@ fn commit_echora(
             "karaoke: echora found no vocals in {} — not saved",
             rec.title
         );
+        spend_echora_listen(&rec, synced, karaoke_dir);
         return;
     }
     let _library_guard = crate::sync_library::lock();
@@ -2472,6 +2475,35 @@ fn commit_echora(
         duration_ms: rec.duration_ms,
         words: fixes::apply(root, &rec.key, Some(synced), words),
     });
+}
+
+/// A whole listen Echora couldn't use still counts toward a rough sync's
+/// `echora::MAX_LISTENS`, or a song Echora always fails would be sent to
+/// it again on every full play.
+fn spend_echora_listen(rec: &Rec, synced: &str, karaoke_dir: &Path) {
+    let root = karaoke_dir.parent().unwrap_or(karaoke_dir);
+    let _library_guard = crate::sync_library::lock();
+    if !crate::sync_library::current_locked(root, &rec.key, rec.library_revision) {
+        return;
+    }
+    let path = karaoke_dir.join(format!("{}.json", rec.key));
+    let Some(old) = read_store(&path, Some(synced), false) else {
+        return;
+    };
+    if old.recipe != crate::echora::RECIPE || echora_settled(&old) {
+        return;
+    }
+    let listens = old.listens.max(1) + 1;
+    if let Err(e) = write_echora(
+        karaoke_dir,
+        &rec.key,
+        synced,
+        &old.words,
+        listens,
+        old.rough,
+    ) {
+        log::warn!("karaoke: echora couldn't count a failed listen ({e})");
+    }
 }
 
 // ── Word lead (docs/specs/2026-09-04-word-lead-nudge.md) ──

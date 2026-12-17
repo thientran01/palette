@@ -450,8 +450,11 @@ describe("the line advances when its words start painting", () => {
   });
   it("waits for an Echora line that starts after its stamp", () => {
     const e = (t: number, line_t: number) => ({ ...w(t, line_t), echora: true });
-    const late = [lines[0], { ...lines[1], words: [e(15_800, 15_000)] }, { t: 15_500, text: "plain" }];
-    expect(wordTimedStarts(late, 160).map(s => s.t)).toEqual([9_840, 15_640, 15_640]);
+    const late = [lines[0], { ...lines[1], words: [e(15_800, 15_000)] }, { t: 16_000, text: "plain" }];
+    expect(wordTimedStarts(late, 160).map(s => s.t)).toEqual([9_840, 15_640, 16_000]);
+    // Not past the next row's stamp: that row would hide this one.
+    const past = [lines[0], { ...lines[1], words: [e(15_800, 15_000)] }, { t: 15_500, text: "plain" }];
+    expect(wordTimedStarts(past, 160).map(s => s.t)).toEqual([9_840, 15_000, 15_500]);
     const leap = [lines[0], { ...lines[1], words: [e(9_000, 15_000)] }];
     expect(wordTimedStarts(leap, 0)[1].t).toBe(15_000);
   });

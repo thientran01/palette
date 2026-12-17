@@ -189,7 +189,7 @@ export const VOCAL_LEAD_MS: Record<NowPlaying["player"], number> = {
 export function wordTimedStarts(lines: LyricLine[], wordLeadMs: number): { t: number }[] {
   const out: { t: number }[] = [];
   let prev = Number.NEGATIVE_INFINITY;
-  for (const line of lines) {
+  lines.forEach((line, i) => {
     let t = line.t;
     if (line.end === undefined && line.words?.length) {
       const onset = line.words.reduce((m, w) => Math.min(m, w.t), Infinity) - wordLeadMs;
@@ -197,15 +197,18 @@ export function wordTimedStarts(lines: LyricLine[], wordLeadMs: number): { t: nu
       // line that starts after its stamp, so the row doesn't move on while
       // the previous line is still being sung (Thien, 2026-12-14: "it
       // doesn't feel like the echora model is the problem but palette").
+      // Not past the next row's stamp, though: that row would then start
+      // with it and this one would never be current.
       const echora = line.words.every(w => w.echora);
-      if (onset > prev && (onset < t || echora)) t = onset;
+      const next = i + 1 < lines.length ? lines[i + 1].t : Number.POSITIVE_INFINITY;
+      if (onset > prev && (onset < t || (echora && onset < next))) t = onset;
     }
     // A late Echora row can push past the next row's stamp; keep starts in
     // order (a no-op for MMS, whose rows only ever move earlier).
     t = Math.max(t, prev);
     out.push({ t });
     prev = t;
-  }
+  });
   return out;
 }
 
